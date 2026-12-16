@@ -4,6 +4,8 @@ const path = require('path');
 const fs = require('fs');
 require('dotenv').config();
 
+// Mặc định xem ở tab "Đã follow" (Following)
+// Mặc định lướt trang chủ "Dành cho bạn". Muốn lướt trang khác (vd /following) thì đặt TIKTOK_FEED_URL trong .env
 const TIKTOK_FEED_URL = process.env.TIKTOK_FEED_URL || 'https://www.tiktok.com/';
 const TIKTOK_URL_PREFIX = 'https://www.tiktok.com';
 
@@ -20,6 +22,10 @@ const CONFIG = {
   recycleEvery: process.env.TIKTOK_WATCH_RECYCLE_EVERY !== undefined
     ? Number(process.env.TIKTOK_WATCH_RECYCLE_EVERY) || 0
     : 30,
+  // Chỉ xem video có thời lượng <= N giây; video dài hơn thì lướt qua (0 = xem tất cả)
+  maxVideoDuration: process.env.TIKTOK_WATCH_MAX_DURATION !== undefined
+    ? Number(process.env.TIKTOK_WATCH_MAX_DURATION) || 0
+    : 30,
   // Thời gian xem tối thiểu mỗi video (giây)
   minWatchSeconds: 3,
   // Thời gian xem tối đa mỗi video (giây) - tránh kẹt ở video dài/livestream
@@ -30,6 +36,16 @@ const CONFIG = {
   autoLike: true,
   // Tự động mở menu Share và bấm "Sao chép liên kết" khi video gần hết
   autoCopyLink: true,
+  // Tự động bình luận: cứ 5-6 video bình luận 1 lần, nội dung chép ngẫu nhiên 1 trong 3 bình luận đầu của chính video đó.
+  autoComment: process.env.TIKTOK_WATCH_COMMENT !== 'false',
+  commentEveryMin: Number(process.env.TIKTOK_WATCH_COMMENT_EVERY_MIN ?? 5),
+  commentEveryMax: Number(process.env.TIKTOK_WATCH_COMMENT_EVERY_MAX ?? 6),
+  commentMaxPerDay: Number(process.env.TIKTOK_WATCH_COMMENT_MAX_PER_DAY ?? 60),
+  // Trần theo giờ để bình luận rải đều cả ngày, không dồn hết vào vài giờ đầu
+  commentMaxPerHour: Number(process.env.TIKTOK_WATCH_COMMENT_MAX_PER_HOUR ?? 5),
+  // Khung giờ được bình luận theo giờ máy: từ commentHourStart:00 đến trước commentHourEnd:00 (8 -> 23 = 8h00–22h59)
+  commentHourStart: Number(process.env.TIKTOK_WATCH_COMMENT_HOUR_START ?? 8),
+  commentHourEnd: Number(process.env.TIKTOK_WATCH_COMMENT_HOUR_END ?? 23),
   // Tỷ lệ thời lượng video để bắt đầu tương tác (0.75 = 75% video, còn khoảng 25% là hết)
   interactionThresholdRatio: 0.75,
   // Hoặc số giây còn lại tối đa để kích hoạt (3s trước khi hết)
@@ -405,10 +421,14 @@ async function shareAndCopyLink(page) {
     // Cách 1: Đọc từ biến hook đã bắt được khi TikTok gọi copy/clipboard
     let copiedLink = await page.evaluate(() => window.__capturedTikTokLink || '').catch(() => '');
 
-    // Cách 2: Đọc qua navigator.clipboard.readText (sau khi focus trang)
+    // Cách 2: Đọc qua navigator.clipboard.readText.
+    // KHÔNG bringToFront(): lệnh này bật cửa sổ Chrome lên trước mỗi video dù bạn đã thu nhỏ.
+    // Muốn bật lại (đọc clipboard chắc hơn) thì đặt TIKTOK_WATCH_FOCUS=true.
     if (!copiedLink) {
-      await page.bringToFront().catch(() => {});
-      await page.evaluate(() => window.focus()).catch(() => {});
+      if (process.env.TIKTOK_WATCH_FOCUS === 'true') {
+        await page.bringToFront().catch(() => {});
+        await page.evaluate(() => window.focus()).catch(() => {});
+      }
       copiedLink = await page.evaluate(async () => {
         try {
           const text = await navigator.clipboard.readText();
@@ -508,6 +528,297 @@ async function shareAndCopyLink(page) {
   return false;
 }
 
+// ===== Tự động bình luận =====
+// Cứ khoảng 5-6 video thì bình luận 1 lần. Nội dung = chép ngẫu nhiên 1 trong 3 bình luận đầu tiên (của người xem,
+// không phải bình luận ghim / của tác giả) trên chính video đó, để bình luận luôn hợp với nội dung video.
+// Video không có bình luận phù hợp thì bỏ qua và thử ở video kế tiếp.
+const COMMENT_STATE_FILE = path.join(__dirname, 'logs', 'tiktok-comment-state.json');
+
+function todayKey() {
+  return new Date().toLocaleDateString('sv-SE'); // YYYY-MM-DD theo giờ máy
+}
+
+function readCommentState() {
+  try {
+    const s = JSON.parse(fs.readFileSync(COMMENT_STATE_FILE, 'utf8'));
+    return s.date === todayKey() ? s : { date: todayKey(), count: 0, lastAt: s.lastAt || 0, pausedUntil: s.pausedUntil || 0, recent: s.recent || [], times: s.times || [] };
+  } catch {
+    return { date: todayKey(), count: 0, lastAt: 0, pausedUntil: 0, recent: [], times: [] };
+  }
+}
+
+function writeCommentState(state) {
+  try {
+    fs.mkdirSync(path.dirname(COMMENT_STATE_FILE), { recursive: true });
+    fs.writeFileSync(COMMENT_STATE_FILE, JSON.stringify(state));
+  } catch (_) {}
+}
+
+// Đếm video: bình luận khi đã xem đủ N video (N ngẫu nhiên trong [every.min, every.max])
+const commentCounter = { seen: 0, target: 0 };
+function nextCommentTarget() {
+  const { commentEveryMin: a, commentEveryMax: b } = CONFIG;
+  return Math.floor(Math.random() * (Math.max(a, b) - Math.min(a, b) + 1)) + Math.min(a, b);
+}
+
+function commentDecision() {
+  if (!CONFIG.autoComment) return { ok: false };
+  if (!commentCounter.target) commentCounter.target = nextCommentTarget();
+  commentCounter.seen++;
+  if (commentCounter.seen < commentCounter.target) return { ok: false };
+  const st = readCommentState();
+  const hourAgo = Date.now() - 3600 * 1000;
+  st.times = (st.times || []).filter((t) => t > hourAgo); // các lần bình luận trong 60 phút gần nhất
+  let reason = '';
+  const hour = new Date().getHours();
+  const { commentHourStart: hs, commentHourEnd: he } = CONFIG;
+  const inWindow = hs <= he ? hour >= hs && hour < he : hour >= hs || hour < he;
+  if (!inWindow) reason = `ngoài khung giờ bình luận (${hs}h–${he}h)`;
+  else if (Date.now() < (st.pausedUntil || 0)) reason = 'đang tạm dừng do TikTok giới hạn';
+  else if (st.count >= CONFIG.commentMaxPerDay) reason = `đã đủ ${CONFIG.commentMaxPerDay} bình luận hôm nay`;
+  else if (st.times.length >= CONFIG.commentMaxPerHour) {
+    const waitMin = Math.ceil((Math.min(...st.times) + 3600 * 1000 - Date.now()) / 60000);
+    reason = `đã đủ ${CONFIG.commentMaxPerHour} bình luận trong 1 giờ, chờ khoảng ${waitMin} phút`;
+  }
+  if (reason) {
+    // Chỉ in lý do 1 lần, không lặp lại ở mọi video trong lúc chờ
+    const logReason = reason.replace(/\d+ phút/, '');
+    if (commentCounter.lastReason === logReason) return { ok: false };
+    commentCounter.lastReason = logReason;
+    return { ok: false, reason };
+  }
+  commentCounter.lastReason = '';
+  return { ok: true, state: st };
+}
+
+function commentDone() {
+  commentCounter.seen = 0;
+  commentCounter.target = nextCommentTarget();
+}
+
+// TikTok hiện popup xác minh (kéo thanh trượt / ghép hình) -> bình luận sẽ không tải được
+async function hasCaptcha(page) {
+  return page.evaluate(() => {
+    if (document.querySelector('#captcha-verify-container-main-page, [id*="captcha" i], [class*="captcha" i]')) return true;
+    return /Kéo thanh trượt|ghép hình|Drag the slider|Verification timed out|Xác minh để tiếp tục/i
+      .test(document.body.innerText || '');
+  }).catch(() => false);
+}
+
+async function closeCommentPanel(page) {
+  await page.keyboard.press('Escape').catch(() => {});
+  await page.waitForTimeout(400);
+  await page.evaluate(() => document.activeElement && document.activeElement.blur && document.activeElement.blur()).catch(() => {});
+}
+
+// Chọn ngẫu nhiên 1 trong 3 bình luận phù hợp đầu tiên để chép (lúc thì cái thứ 1, lúc thứ 2, thứ 3).
+// Bỏ bình luận ghim / của tác giả, có @nhắc tên, có link, quá dài, chỉ toàn emoji, hoặc trùng câu mình vừa bình luận.
+async function pickCommentToCopy(page, recent = []) {
+  await page.waitForSelector('[data-e2e="comment-level-1"]', { timeout: 8000 }).catch(() => {});
+  await page.waitForTimeout(800);
+  return page.evaluate((recentList) => {
+    const items = Array.from(document.querySelectorAll('[data-e2e="comment-level-1"]'));
+    const valid = [];
+    for (const el of items) {
+      if (valid.length >= 3) break;
+      const r = el.getBoundingClientRect();
+      if (!r.width || !r.height) continue;
+      const text = (el.innerText || '').replace(/\s+/g, ' ').trim();
+      // Khối bao quanh 1 bình luận (để đọc nhãn "Đã ghim" / "Tác giả")
+      let box = el;
+      for (let i = 0; i < 4 && box.parentElement; i++) box = box.parentElement;
+      const meta = box.innerText || '';
+      if (/Đã ghim|Pinned|Ghim bởi|Tác giả|Creator/i.test(meta)) continue;
+      if (!text || text.length < 2 || text.length > 100) continue;
+      if (/@|https?:\/\/|www\.|\.com/i.test(text)) continue;
+      if (!/[\p{L}\p{N}]/u.test(text)) continue; // chỉ toàn emoji / ký tự
+      if (recentList.includes(text) || valid.some((v) => v.text === text)) continue;
+      valid.push({ text, rank: valid.length + 1 });
+    }
+    if (!valid.length) return null;
+    return valid[Math.floor(Math.random() * valid.length)];
+  }, recent).catch(() => null);
+}
+
+/**
+ * Bình luận video đang xem: mở khung bình luận -> chép 1 trong 3 bình luận đầu -> gõ lại -> bấm Đăng
+ * -> kiểm tra đã hiện -> đóng khung. Lỗi thì bỏ qua (không restart), chỉ chụp màn hình để kiểm tra.
+ */
+async function commentActiveVideo(page) {
+  const decision = commentDecision();
+  if (!decision.ok) {
+    if (decision.reason) console.log(`   💬 Bỏ qua bình luận: ${decision.reason}.`);
+    return false;
+  }
+  const state = decision.state;
+
+  const shot = async (name) => {
+    const dir = path.join(__dirname, 'screenshots');
+    fs.mkdirSync(dir, { recursive: true });
+    const p = path.join(dir, `tiktok_${name}_${Date.now()}.png`);
+    await page.screenshot({ path: p }).catch(() => {});
+    console.log(`   📸 Đã chụp màn hình lưu tại: ${p}`);
+  };
+
+  try {
+    // 1. Bấm nút bình luận gần video đang phát nhất (bỏ qua video quảng cáo)
+    const opened = await page.evaluate(() => {
+      const videos = Array.from(document.querySelectorAll('video'));
+      const active = videos.find((v) => {
+        const r = v.getBoundingClientRect();
+        const midY = r.top + r.height / 2;
+        return midY >= 0 && midY <= window.innerHeight && r.height > 100;
+      }) || videos[0];
+      if (!active) return { ok: false, reason: 'không thấy video' };
+      const container = active.closest('article, [data-e2e="recommend-list-item-container"]');
+      if (container && /Được tài trợ|Sponsored|Quảng cáo/i.test(container.innerText || '')) return { ok: false, reason: 'video quảng cáo' };
+      const vMidY = active.getBoundingClientRect().top + active.getBoundingClientRect().height / 2;
+
+      const selectors = ['[data-e2e="comment-icon"]', '[data-e2e="feed-comment-icon"]', '[data-e2e="browse-comment-icon"]',
+        'button[aria-label*="comment" i]', 'button[aria-label*="bình luận" i]'];
+      const candidates = [];
+      for (const sel of selectors) {
+        document.querySelectorAll(sel).forEach((el) => {
+          const btn = el.closest('button') || el;
+          if (!candidates.includes(btn)) candidates.push(btn);
+        });
+      }
+      let best = null;
+      let minDiff = Infinity;
+      for (const b of candidates) {
+        const r = b.getBoundingClientRect();
+        if (!r.width || !r.height || r.bottom < 0 || r.top > window.innerHeight) continue;
+        const diff = Math.abs((r.top + r.height / 2) - vMidY);
+        if (diff < minDiff) { minDiff = diff; best = b; }
+      }
+      if (!best) return { ok: false, reason: 'không thấy nút bình luận' };
+      best.click();
+      return { ok: true };
+    });
+    if (!opened.ok) {
+      console.log(`   💬 Bỏ qua bình luận: ${opened.reason}, thử ở video sau.`);
+      return false;
+    }
+
+    // 2. Chép ngẫu nhiên 1 trong 3 bình luận phù hợp đầu tiên
+    await randomDelay(1200, 2500); // giả lập đọc bình luận
+    const picked = await pickCommentToCopy(page, state.recent || []);
+    const text = picked?.text || '';
+    if (!text && await hasCaptcha(page)) {
+      console.log('   ⛔ TikTok đang bắt xác minh captcha khi mở bình luận -> tạm dừng bình luận 1 giờ.');
+      console.log('      (Chạy với TIKTOK_WATCH_HEADLESS=false và tự giải captcha trên cửa sổ Chrome nếu muốn bình luận lại.)');
+      writeCommentState({ ...state, pausedUntil: Date.now() + 3600 * 1000 });
+      await shot('comment_captcha');
+      commentDone();
+      await closeCommentPanel(page);
+      return false;
+    }
+    if (!text) {
+      console.log('   💬 Video chưa có bình luận phù hợp để chép, thử ở video sau.');
+      await closeCommentPanel(page);
+      return false;
+    }
+    console.log(`   📝 Chép bình luận thứ ${picked.rank}: "${text}"`);
+
+    // 3. Đợi ô nhập bình luận (video tắt bình luận thì không có ô này)
+    const input = page.locator('[data-e2e="comment-input"] [contenteditable="true"], div[contenteditable="true"][role="textbox"], [data-e2e="comment-text"] [contenteditable="true"]').first();
+    if (!(await input.waitFor({ state: 'visible', timeout: 8000 }).then(() => true, () => false))) {
+      console.log('   💬 Không thấy ô bình luận (video có thể đã tắt bình luận), thử ở video sau.');
+      await closeCommentPanel(page);
+      return false;
+    }
+    await input.click().catch(() => {});
+    await randomDelay(300, 700);
+
+    // 4. Gõ từng ký tự như người thật rồi bấm Đăng
+    for (const ch of text) {
+      await page.keyboard.type(ch);
+      await page.waitForTimeout(Math.floor(Math.random() * 120) + 50);
+    }
+    await randomDelay(600, 1400);
+
+    // Kiểm tra chữ đã thực sự vào ô nhập chưa (ô không được focus thì phím gõ ra ngoài trang)
+    const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
+    let typed = norm(await input.innerText().catch(() => ''));
+    if (typed !== text) {
+      console.log(`   ⚠️ Ô bình luận chưa có đúng chữ (đang có: "${typed}") -> focus lại và gõ lại.`);
+      await input.focus().catch(() => {});
+      await page.keyboard.press('Control+A').catch(() => {});
+      await page.keyboard.press('Backspace').catch(() => {});
+      await input.pressSequentially(text, { delay: 90 }).catch(() => {});
+      await randomDelay(500, 900);
+      typed = norm(await input.innerText().catch(() => ''));
+      if (typed !== text) {
+        console.log(`   💬 Không gõ được vào ô bình luận (đang có: "${typed}"), thử ở video sau.`);
+        await shot('comment_type_failed');
+        await closeCommentPanel(page);
+        return false;
+      }
+    }
+    console.log('   ⌨️ Đã gõ xong vào ô bình luận -> bấm Đăng.');
+
+    // Số bình luận trùng nội dung đang có (ngoài ô nhập) trước khi đăng, để kiểm tra sau khi đăng
+    const countText = (t) => page.evaluate((s) => Array.from(document.querySelectorAll('[data-e2e="comment-level-1"]'))
+      .filter((el) => !el.closest('[contenteditable]') && (el.innerText || '').replace(/\s+/g, ' ').trim() === s).length, t).catch(() => 0);
+    const before = await countText(text);
+    const postBtn = page.locator('[data-e2e="comment-post"], div[role="button"]:has-text("Đăng"), button:has-text("Đăng"), div[role="button"]:has-text("Post"), button:has-text("Post")').first();
+    if (await postBtn.isVisible().catch(() => false)) {
+      await postBtn.click().catch(() => {});
+      console.log('   👆 Đã bấm nút Đăng.');
+    } else {
+      await page.keyboard.press('Enter').catch(() => {});
+      console.log('   👆 Không thấy nút Đăng -> nhấn Enter.');
+    }
+
+    // Bắt thông báo TikTok hiện ngay sau khi đăng (toast lỗi thường biến mất sau vài giây)
+    await page.waitForTimeout(1200);
+    const toast = await page.evaluate(() => {
+      const els = document.querySelectorAll('[role="alert"], [class*="toast" i], [class*="Toast"], [class*="notice" i]');
+      return Array.from(els).map((e) => (e.innerText || '').trim()).filter(Boolean).join(' | ').slice(0, 200);
+    }).catch(() => '');
+    if (toast) console.log(`   🔔 TikTok báo: "${toast}"`);
+    const leftover = norm(await input.innerText().catch(() => ''));
+    if (leftover) console.log(`   ⚠️ Ô bình luận vẫn còn chữ sau khi đăng: "${leftover}"`);
+    if (toast || leftover) await shot('comment_after_post');
+
+    // 5. Kiểm tra: số bình luận có nội dung này phải tăng lên so với trước khi đăng
+    let posted = false;
+    for (let i = 0; i < 7 && !posted; i++) {
+      await page.waitForTimeout(1000);
+      posted = (await countText(text)) > before;
+    }
+    const limited = await page.evaluate(() => /quá nhanh|too fast|thử lại sau|try again later|bị hạn chế|restricted/i
+      .test(document.body.innerText || '')).catch(() => false);
+
+    if (limited) {
+      console.log('   ⛔ TikTok báo bình luận quá nhanh / bị hạn chế -> tạm dừng bình luận 6 giờ.');
+      writeCommentState({ ...state, pausedUntil: Date.now() + 6 * 3600 * 1000 });
+      await shot('comment_limited');
+      commentDone();
+    } else if (posted) {
+      const recent = [text, ...(state.recent || [])].slice(0, 20);
+      const times = [...(state.times || []), Date.now()];
+      writeCommentState({ ...state, count: state.count + 1, lastAt: Date.now(), recent, times });
+      console.log(`   💬 Đã BÌNH LUẬN: "${text}" (${state.count + 1}/${CONFIG.commentMaxPerDay} hôm nay, ${times.length}/${CONFIG.commentMaxPerHour} trong 1 giờ)`);
+      commentDone();
+    } else {
+      console.log(`   ⚠️ Đã gửi bình luận "${text}" nhưng chưa thấy hiện trong danh sách.`);
+      // Có thể đã đăng được -> vẫn tính vào trần theo giờ cho an toàn
+      writeCommentState({ ...state, lastAt: Date.now(), recent: [text, ...(state.recent || [])].slice(0, 20), times: [...(state.times || []), Date.now()] });
+      await shot('comment_unverified');
+      commentDone(); // không gửi lại ngay để tránh bình luận trùng
+    }
+
+    await randomDelay(800, 1500);
+    await closeCommentPanel(page);
+    return posted;
+  } catch (err) {
+    console.log(`\n   ⚠️ Lỗi bình luận: ${err.message}`);
+    await closeCommentPanel(page);
+    return false;
+  }
+}
+
 /**
  * Tìm video đang hiển thị ở giữa màn hình và theo dõi tiến trình phát
  */
@@ -554,6 +865,28 @@ async function watchCurrentVideo(page, videoIndex) {
     console.log('⚠️ Chưa thấy thẻ video nào trong khung nhìn, đợi 3s...');
     await page.waitForTimeout(3000);
     return;
+  }
+
+  // Metadata có thể chưa tải xong (duration = 0/NaN) -> đợi tối đa ~4s để biết thời lượng
+  for (let i = 0; i < 8 && !(Number.isFinite(videoInfo.duration) && videoInfo.duration > 0); i++) {
+    await page.waitForTimeout(500);
+    const d = await page.evaluate(() => {
+      for (const v of document.querySelectorAll('video')) {
+        const rect = v.getBoundingClientRect();
+        const midY = rect.top + rect.height / 2;
+        if (midY >= 0 && midY <= window.innerHeight && rect.height > 100) return v.duration || 0;
+      }
+      return 0;
+    }).catch(() => 0);
+    videoInfo.duration = d;
+  }
+
+  // Video dài hơn giới hạn -> lướt qua, không xem / không tương tác
+  // (Infinity = livestream cũng bị lướt qua; NaN/0 = không đọc được thời lượng thì vẫn xem)
+  if (CONFIG.maxVideoDuration > 0 && videoInfo.duration > CONFIG.maxVideoDuration) {
+    console.log(`⏭️ Video dài ${Math.round(videoInfo.duration)}s (> ${CONFIG.maxVideoDuration}s) -> Lướt qua`);
+    await randomDelay(800, 1800);
+    return { success: true, skipped: true, restartRequired: false };
   }
 
   // Nếu video đang pause thì click để phát
@@ -640,6 +973,9 @@ async function watchCurrentVideo(page, videoIndex) {
         return { success: false, restartRequired: true };
       }
       await randomDelay(500, 800);
+
+      // 3. Bình luận (theo xác suất / giãn cách / trần mỗi ngày)
+      await commentActiveVideo(page);
     }
 
     // Điều kiện kết thúc video:
@@ -675,6 +1011,8 @@ async function watchCurrentVideo(page, videoIndex) {
     if (!copySuccess && CONFIG.autoCopyLink) {
       return { success: false, restartRequired: true };
     }
+    await randomDelay(500, 800);
+    await commentActiveVideo(page);
   }
 
   // Nghỉ tự nhiên ngẫu nhiên 0.8s - 2s trước khi lướt tiếp
@@ -707,7 +1045,7 @@ async function main() {
   killPreviousInstances({ script: 'tiktok_watch.js', profilePattern: /^user_data_tiktok$/, label: 'tiktok_watch' });
 
   console.log('====================================================');
-  console.log('🚀 TỰ ĐỘNG XEM, THẢ TIM, COPY LINK & LƯỚT TIKTOK');
+  console.log('🚀 TỰ ĐỘNG XEM, THẢ TIM, COPY LINK, BÌNH LUẬN & LƯỚT TIKTOK');
   console.log('====================================================');
 
   console.log(`🌐 Khởi chạy trình duyệt (${CONFIG.headless ? 'Ẩn cửa sổ / Chạy ngầm' : 'Hiện cửa sổ'})...`);
@@ -730,10 +1068,18 @@ async function main() {
   process.on('SIGTERM', cleanup);
 
   let count = 0;
+  // Mặc định luôn thu nhỏ cửa sổ Chrome khi mở (kể cả mỗi lần bot tự mở lại), để không che màn hình.
+  // TIKTOK_WATCH_MINIMIZED=false: mở cửa sổ bình thường, chỉ thu nhỏ lại nếu lần trước bạn đã thu nhỏ.
+  const ALWAYS_MINIMIZED = process.env.TIKTOK_WATCH_MINIMIZED !== 'false';
+  let startMinimized = ALWAYS_MINIMIZED;
   while (!stopping) {
-    const session = await launchTikTok({ headless: CONFIG.headless });
+    const session = await launchTikTok({ headless: CONFIG.headless, keepActive: !CONFIG.headless });
     context = session.context;
     const page = session.page;
+    if (!CONFIG.headless && startMinimized) {
+      await minimizeWindow(page);
+      console.log('🗕 Đã thu nhỏ cửa sổ Chrome (đặt TIKTOK_WATCH_MINIMIZED=false trong .env để hiện cửa sổ).');
+    }
     await context.grantPermissions(['clipboard-read', 'clipboard-write']).catch(() => {});
 
     // Cài hook bắt link ngay từ khi trang bắt đầu tải
@@ -801,6 +1147,7 @@ async function main() {
       await dismissPopups(page);
 
       // Bắt đầu vòng lặp lướt video
+      let skippedInSession = 0;
       while (!stopping && !browserClosed) {
         count++;
         if (CONFIG.maxVideos > 0 && count > CONFIG.maxVideos) {
@@ -811,6 +1158,19 @@ async function main() {
         const result = await watchCurrentVideo(page, count);
 
         if (stopping || browserClosed) break;
+
+        // Video bị lướt qua (quá dài) không tính vào số video đã xem
+        if (result && result.skipped) {
+          count--;
+          skippedInSession++;
+          // Lướt nhiều video cũng làm tăng RAM -> vẫn tính vào chu kỳ mở lại Chrome
+          if (CONFIG.recycleEvery > 0 && skippedInSession >= CONFIG.recycleEvery * 3) {
+            restartReason = `Đã lướt qua ${skippedInSession} video dài, mở lại Chrome để giải phóng RAM.`;
+            break;
+          }
+          await scrollToNextVideo(page);
+          continue;
+        }
 
         if (result && result.restartRequired) {
           restartReason = 'Không có nút Copy hoặc link không đúng định dạng.';
@@ -831,6 +1191,10 @@ async function main() {
     }
 
     if (stopping) return;
+    if (!CONFIG.headless && restartReason && !browserClosed) {
+      const state = await getWindowState(page);
+      if (state) startMinimized = ALWAYS_MINIMIZED || state === 'minimized';
+    }
     await context.close().catch(() => {});
     if (!restartReason) break;
 
@@ -840,5 +1204,23 @@ async function main() {
     console.log('🔄 Đang đóng Chrome và khởi động lại...');
   }
 }
+
+// ===== Trạng thái cửa sổ Chrome (thu nhỏ / bình thường) qua CDP =====
+async function windowCdp(page, fn) {
+  let cdp;
+  try {
+    cdp = await page.context().newCDPSession(page);
+    const { windowId } = await cdp.send('Browser.getWindowForTarget');
+    return await fn(cdp, windowId);
+  } catch (_) {
+    return null;
+  } finally {
+    if (cdp) await cdp.detach().catch(() => {});
+  }
+}
+const getWindowState = (page) => windowCdp(page, async (cdp, windowId) =>
+  (await cdp.send('Browser.getWindowBounds', { windowId })).bounds.windowState);
+const minimizeWindow = (page) => windowCdp(page, (cdp, windowId) =>
+  cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } }));
 
 main();

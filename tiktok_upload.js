@@ -65,22 +65,68 @@ async function isEnabled(btn) {
   return !attrs.includes('true');
 }
 
-// Ô caption là editor contenteditable (DraftJS). TikTok tự điền tên file vào -> xóa rồi gõ caption.
+// Ô caption là editor contenteditable (DraftJS). TikTok tự điền tên file vào -> xóa rồi điền caption & hashtag.
 async function fillCaption(page, caption) {
   const editor = page.locator('.public-DraftEditor-content, [contenteditable="true"]').first();
   await editor.waitFor({ state: 'visible', timeout: 60000 });
+  await editor.scrollIntoViewIfNeeded().catch(() => {});
   await editor.click();
+  await page.waitForTimeout(500);
+
+  // Đảm bảo cấp quyền clipboard để dán nội dung (DraftJS trên TikTok xử lý chuẩn nhất qua paste)
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'https://www.tiktok.com' }).catch(() => {});
+
+  // 1. Xóa toàn bộ nội dung cũ (TikTok tự điền tên file video)
   await page.keyboard.press('Control+A');
   await page.keyboard.press('Backspace');
+  await page.waitForTimeout(300);
 
-  const lines = caption.replace(/\r/g, '').split('\n');
-  for (const [i, line] of lines.entries()) {
-    if (line) await page.keyboard.insertText(line);
-    if (i < lines.length - 1) await page.keyboard.press('Enter');
+  // 2. Phương án chính: Dán qua clipboard
+  let filledSuccess = false;
+  try {
+    await page.evaluate((text) => navigator.clipboard.writeText(text), caption);
+    await page.keyboard.press('Control+V');
+    await page.waitForTimeout(1200);
+
+    const currentText = await editor.innerText().catch(() => '');
+    if (currentText && currentText.trim().length >= Math.min(caption.trim().length * 0.5, 30)) {
+      filledSuccess = true;
+      console.error(`📝 Đã điền caption & hashtag qua Clipboard (${currentText.trim().length} ký tự)`);
+    }
+  } catch (e) {
+    console.error('⚠️ Dán qua clipboard không thành công:', e.message);
   }
-  // Kết thúc bằng hashtag thì TikTok mở gợi ý hashtag -> gõ thêm dấu cách để đóng gợi ý
-  if (/#\S+$/.test(caption.trim())) await page.keyboard.insertText(' ');
-  await page.waitForTimeout(1000);
+
+  // 3. Phương án dự phòng nếu clipboard không ăn: gõ từng dòng bằng insertText
+  if (!filledSuccess) {
+    console.error('⚠️ Thử phương án dự phòng gõ văn bản từng dòng...');
+    await editor.click();
+    await page.keyboard.press('Control+A');
+    await page.keyboard.press('Backspace');
+    await page.waitForTimeout(300);
+
+    const lines = caption.replace(/\r/g, '').split('\n');
+    for (const [i, line] of lines.entries()) {
+      const trimmed = line.trim();
+      if (trimmed) {
+        await page.keyboard.insertText(trimmed);
+        await page.waitForTimeout(200);
+      }
+      if (i < lines.length - 1) {
+        await page.keyboard.press('Shift+Enter');
+        await page.waitForTimeout(200);
+      }
+    }
+  }
+
+  // Nếu kết thúc bằng hashtag thì TikTok mở gợi ý hashtag -> bấm phím Space + Escape để đóng gợi ý
+  await page.keyboard.press('Escape').catch(() => {});
+  if (/#\S+$/.test(caption.trim())) {
+    await page.keyboard.insertText(' ').catch(() => {});
+    await page.waitForTimeout(300);
+    await page.keyboard.press('Escape').catch(() => {});
+  }
+  await page.waitForTimeout(800);
 }
 
 // Gắn link sản phẩm TikTok Shop:
@@ -418,32 +464,473 @@ function normalizeSchedule(when) {
   return { target, note };
 }
 
+
+// ===== Giao diện hẹn giờ mới (12/2026): 3 dropdown "📅 8 tháng 12, 2026" | "🕐 16:25" | "(GMT+7) Giờ địa phương" =====
+// Không còn 2 ô <input> nên bot tìm ô theo CHỮ hiển thị, bấm để mở lịch / danh sách giờ, rồi đọc lại chữ để xác nhận.
+
+const VN_MONTHS_EN = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+
+// "8 tháng 12, 2026" | "Dec 8, 2026" | "2026-12-08" | "08/12/2026" -> { y, m, d }
+function parseShownDate(text) {
+  const t = String(text || '').replace(/\s+/g, ' ').trim();
+  let m = t.match(/(\d{1,2})\s*tháng\s*(\d{1,2})(?:,?\s*(\d{4}))?/i);
+  if (m) return { d: +m[1], m: +m[2], y: m[3] ? +m[3] : null };
+  m = t.match(/(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (m) return { y: +m[1], m: +m[2], d: +m[3] };
+  m = t.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (m) return { d: +m[1], m: +m[2], y: +m[3] };
+  m = t.match(/([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s*(\d{4})/);
+  if (m && VN_MONTHS_EN[m[1].toLowerCase()]) return { m: VN_MONTHS_EN[m[1].toLowerCase()], d: +m[2], y: +m[3] };
+  return null;
+}
+
+// Tìm 3 ô trong vùng "Thời điểm đăng" và đánh dấu data-bot-sched="date|time" để Playwright bấm.
+async function findScheduleTriggers(page) {
+  return page.evaluate(() => {
+    document.querySelectorAll('[data-bot-sched]').forEach((e) => e.removeAttribute('data-bot-sched'));
+    const vis = (el) => {
+      const r = el.getBoundingClientRect();
+      const cs = getComputedStyle(el);
+      return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none';
+    };
+    const txt = (el) => {
+      const v = typeof el.value === 'string' ? el.value : '';
+      return String(v || el.getAttribute('title') || el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+    };
+    const DATE_RE = /(\d{1,2}\s*tháng\s*\d{1,2})|(\d{4}-\d{1,2}-\d{1,2})|(\d{1,2}\/\d{1,2}\/\d{4})|([A-Za-z]{3}[a-z]*\.?\s+\d{1,2},?\s*\d{4})/i;
+    const TIME_RE = /^([01]?\d|2[0-3]):[0-5]\d$/;
+    const TZ_RE = /GMT\s*[+-]\s*\d/i;
+    // Cấu trúc thật (đã đối chiếu HTML TikTok Studio 12/2026):
+    //   <div role="combobox" aria-label="Select date"> ... <span class="Picker__value">9 tháng 12, 2026</span>
+    //   <div role="combobox" aria-label="Select time"> ... <span class="Picker__value">10:55</span>
+    //   .timezone-select <input value="(GMT+7) Giờ địa phương">
+    // Hộp combobox thật có thể có kích thước 0 (display:contents / con định vị tuyệt đối) -> coi là
+    // hiện nếu chính nó hoặc 1 phần tử con hiện; không có cái nào hiện thì vẫn lấy cái đầu tiên.
+    const byAria = (re) => {
+      const all = [...document.querySelectorAll('[role="combobox"][aria-label]')]
+        .filter((el) => re.test(el.getAttribute('aria-label') || ''));
+      return all.find((el) => vis(el) || [...el.querySelectorAll('*')].some(vis)) || all[0];
+    };
+    const dateBox = byAria(/select date|chọn ngày/i);
+    const timeBox = byAria(/select time|chọn giờ|chọn thời gian/i);
+    if (dateBox && timeBox) {
+      const value = (box) => txt(box.querySelector('.Picker__value') || box);
+      const tzInput = document.querySelector('.timezone-select input, [class*="timezone" i] input');
+      dateBox.setAttribute('data-bot-sched', 'date');
+      timeBox.setAttribute('data-bot-sched', 'time');
+      return { date: value(dateBox), time: value(timeBox), tz: tzInput ? txt(tzInput) : null, via: 'aria' };
+    }
+
+    // Dự phòng (giao diện khác): tìm theo chữ.
+    // Khung schedule_container trên TikTok thật có thể chỉ bọc 2 nút "Bây giờ / Lên lịch", còn 3 ô
+    // ngày / giờ / múi giờ nằm NGOÀI khung -> không giới hạn trong khung. Tìm trên cả trang, lấy ô
+    // gần nhất NẰM DƯỚI nhãn "Thời điểm đăng" (trong khoảng 250px), giống vị trí trên giao diện.
+    const label = [...document.querySelectorAll('body *')]
+      .find((el) => vis(el) && el.children.length === 0 && /^(Thời điểm đăng|When to post)$/i.test(txt(el)));
+    const container = document.querySelector('[data-e2e="schedule_container"]');
+    const scope = label ? document.body : (container && vis(container) ? container : null);
+    if (!scope) return null;
+    const all = [...scope.querySelectorAll('*')].filter(vis);
+    const lr = label ? label.getBoundingClientRect() : null;
+    const near = (el) => {
+      if (!lr) return 0;
+      const r = el.getBoundingClientRect();
+      const dy = r.top - lr.bottom;
+      return dy >= -5 && dy <= 250 ? dy * 10 + Math.abs(r.left - lr.left) / 100 : Infinity;
+    };
+    // Phần tử SÂU NHẤT khớp (không có con nào cũng khớp), gần nhãn nhất
+    const deepest = (re) => {
+      const hits = all.filter((el) => re.test(txt(el)) && (el.tagName === 'INPUT' || (el.innerText || '').length < 60));
+      const leaves = hits.filter((el) => !hits.some((o) => o !== el && el.contains(o)));
+      const ranked = leaves.map((el) => [near(el), el]).filter(([d]) => d !== Infinity).sort((a, b) => a[0] - b[0]);
+      return ranked.length ? ranked[0][1] : null;
+    };
+    const dateEl = deepest(DATE_RE);
+    const timeEl = deepest(TIME_RE);
+    const tzEl = deepest(TZ_RE);
+    if (dateEl) dateEl.setAttribute('data-bot-sched', 'date');
+    if (timeEl) timeEl.setAttribute('data-bot-sched', 'time');
+    return {
+      date: dateEl ? txt(dateEl) : null,
+      time: timeEl ? txt(timeEl) : null,
+      tz: tzEl ? txt(tzEl) : null
+    };
+  }).catch((e) => {
+    lastFinderError = String(e.message).split('\n')[0].slice(0, 200);
+    console.error(`⚠️ Lỗi khi dò ô ngày/giờ hẹn: ${lastFinderError}`);
+    return null;
+  }).then(async (t) => {
+    if (t && t.date && t.time) return t;
+    // Dự phòng không phụ thuộc page.evaluate: dùng locator Playwright theo aria-label
+    const dateBox = page.locator('[role="combobox"][aria-label="Select date" i], [role="combobox"][aria-label*="chọn ngày" i]').first();
+    const timeBox = page.locator('[role="combobox"][aria-label="Select time" i], [role="combobox"][aria-label*="chọn giờ" i]').first();
+    if (!(await dateBox.count().catch(() => 0)) || !(await timeBox.count().catch(() => 0))) return t;
+    const read = async (box) => {
+      const v = box.locator('.Picker__value').first();
+      const s = (await v.count().catch(() => 0)) ? await v.textContent({ timeout: 2000 }).catch(() => '') : await box.textContent({ timeout: 2000 }).catch(() => '');
+      return String(s || '').replace(/\s+/g, ' ').trim();
+    };
+    await dateBox.evaluate((n) => n.setAttribute('data-bot-sched', 'date')).catch(() => {});
+    await timeBox.evaluate((n) => n.setAttribute('data-bot-sched', 'time')).catch(() => {});
+    const tzInput = page.locator('.timezone-select input, [class*="timezone" i] input').first();
+    const tz = (await tzInput.count().catch(() => 0)) ? await tzInput.inputValue({ timeout: 2000 }).catch(() => null) : null;
+    return { date: await read(dateBox), time: await read(timeBox), tz, via: 'locator' };
+  });
+}
+
+let lastFinderError = null;
+
+// Tóm tắt ngắn để đưa vào thông báo lỗi (gửi về Telegram) khi không nhận ra giao diện hẹn giờ
+async function scheduleDiag(page, t) {
+  const n = async (sel) => page.locator(sel).count().catch(() => -1);
+  return [
+    `dò=${t ? JSON.stringify(t).slice(0, 120) : 'null'}`,
+    lastFinderError ? `lỗiDò=${lastFinderError}` : '',
+    `combobox=${await n('[role="combobox"]')}`,
+    `dateBox=${await n('[role="combobox"][aria-label="Select date" i]')}`,
+    `timeBox=${await n('[role="combobox"][aria-label="Select time" i]')}`,
+    `Picker__value=${await n('.Picker__value')}`,
+    `frames=${page.frames().length}`
+  ].filter(Boolean).join('; ');
+}
+
+// Lưu HTML vùng hẹn giờ + popup đang mở để sửa chính xác nếu TikTok lại đổi giao diện
+async function dumpScheduleDom(page, dir) {
+  const html = await page.evaluate(() => {
+    const pick = [...document.querySelectorAll('[data-e2e="schedule_container"], [role="dialog"], [role="listbox"], [class*="popover" i], [class*="picker" i], [class*="calendar" i], [class*="dropdown" i]')]
+      .filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; })
+      .filter((el, i, arr) => !arr.some((o) => o !== el && o.contains(el)));
+    const label = [...document.querySelectorAll('body *')].find((el) => el.children.length === 0 && /^(Thời điểm đăng|When to post)$/i.test((el.textContent || '').trim()));
+    let area = label;
+    for (let i = 0; area && i < 4; i++) area = area.parentElement;
+    return [area, ...pick].filter(Boolean).map((el) => el.outerHTML.slice(0, 60000)).join('\n\n<!-- ======== -->\n\n');
+  }).catch(() => '');
+  // Lưu vào logs/ (nút "Hoàn thành" chỉ dọn screenshots/ và results/, nên file này còn giữ để gửi lại)
+  const logDir = path.join(__dirname, 'logs');
+  try { fs.mkdirSync(logDir, { recursive: true }); } catch (_) {}
+  const rects = await page.evaluate(() => [...document.querySelectorAll('[role="combobox"], .Picker__value, .scheduled-picker, .scheduled-picker input')]
+    .map((el) => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el);
+      return `${el.tagName.toLowerCase()}${el.getAttribute('aria-label') ? `[${el.getAttribute('aria-label')}]` : ''}.${String(el.className || '').slice(0, 40)} ${Math.round(r.width)}x${Math.round(r.height)} display=${cs.display} vis=${cs.visibility}`; })
+    .join('\n')).catch((e) => `lỗi: ${e.message}`);
+  const file = path.join(fs.existsSync(logDir) ? logDir : (dir || __dirname), `tiktok_schedule_dom_${Date.now()}.html`);
+  try { fs.writeFileSync(file, `<!-- KÍCH THƯỚC:\n${rects}\n-->\n${html || '(trống)'}`); } catch (_) {}
+  return file;
+}
+
+// Bấm phần tử được đánh dấu bằng thuộc tính tạm data-bot-pick
+async function clickMarked(page) {
+  const el = page.locator('[data-bot-pick="1"]').first();
+  await el.scrollIntoViewIfNeeded().catch(() => {});
+  await el.click({ timeout: 3000 }).catch(() => el.evaluate((n) => n.click()));
+  await page.evaluate(() => document.querySelectorAll('[data-bot-pick]').forEach((e) => e.removeAttribute('data-bot-pick'))).catch(() => {});
+}
+
+// Lịch đang mở: khối nhỏ nhất chứa >= 28 ô số ngày 1..31. Đọc tháng/năm đang hiển thị.
+// action: 'read' | 'next' | 'prev' | { day }
+async function calendarDo(page, action) {
+  return page.evaluate((action) => {
+    const vis = (el) => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none'; };
+    const leafs = [...document.querySelectorAll('body *')].filter((el) => el.children.length === 0 && vis(el) && /^\d{1,2}$/.test((el.textContent || '').trim()) && +el.textContent.trim() >= 1 && +el.textContent.trim() <= 31);
+    // Ứng viên: tổ tiên chung nhỏ nhất của nhiều ô số
+    let cal = null;
+    for (const leaf of leafs) {
+      for (let a = leaf.parentElement; a; a = a.parentElement) {
+        const n = new Set(leafs.filter((l) => a.contains(l)).map((l) => l.textContent.trim())).size;
+        if (n >= 28) { if (!cal || cal.contains(a)) cal = a; break; }
+      }
+    }
+    if (!cal) return { ok: false, reason: 'không thấy lịch' };
+    // Tiêu đề tháng: tìm trong lịch và vùng cha gần (header có thể nằm ngoài lưới ngày)
+    let box = cal;
+    for (let i = 0; i < 3 && box.parentElement; i++) {
+      if (/(tháng\s*\S+\s+(?:\S+\s+)?\d{4}|\d{1,2}\s*\/\s*\d{4}|January|February|March|April|May|June|July|August|September|October|November|December)/i.test(box.innerText)) break;
+      box = box.parentElement;
+    }
+    const head = box.innerText.replace(/\s+/g, ' ');
+    const EN = ['january','february','march','april','may','june','july','august','september','october','november','december'];
+    let mm = null; let yy = null;
+    // Tháng viết bằng chữ: "Tháng Mười Hai 2026" (ghép dài trước: "Mười Hai" trước "Mười"/"Hai")
+    const VN = [['mười hai', 12], ['mười một', 11], ['mười', 10], ['một', 1], ['hai', 2], ['ba', 3], ['tư', 4], ['bốn', 4],
+      ['năm', 5], ['sáu', 6], ['bảy', 7], ['tám', 8], ['chín', 9]];
+    const low = head.normalize('NFC').toLowerCase();
+    const vw = low.match(/tháng\s+(mười hai|mười một|mười|một|hai|ba|tư|bốn|năm|sáu|bảy|tám|chín)\s*,?\s*(\d{4})/);
+    let m = low.match(/tháng\s*(\d{1,2})[,\s/]*(\d{4})/i) || low.match(/(\d{1,2})\s*\/\s*(\d{4})/);
+    if (vw) { mm = VN.find(([w]) => w === vw[1])[1]; yy = +vw[2]; } else if (m) { mm = +m[1]; yy = +m[2]; } else {
+      m = head.match(/(January|February|March|April|May|June|July|August|September|October|November|December)\s*,?\s*(\d{4})/i);
+      if (m) { mm = EN.indexOf(m[1].toLowerCase()) + 1; yy = +m[2]; }
+    }
+    if (action === 'read') return { ok: true, month: mm, year: yy };
+
+    if (action === 'next' || action === 'prev') {
+      // Nút chuyển tháng: phần tử bấm được trong header (không phải ô ngày), trái = trước, phải = sau
+      const calTop = cal.getBoundingClientRect().top;
+      const btns = [...box.querySelectorAll('button, [role="button"], svg, [class*="arrow" i], [class*="icon" i]')]
+        .filter((el) => vis(el) && !/^\d{1,2}$/.test((el.textContent || '').trim()) && el.getBoundingClientRect().top <= calTop + 40)
+        .map((el) => el.closest('button, [role="button"]') || el);
+      if (btns.length < 1) return { ok: false, reason: 'không thấy nút chuyển tháng' };
+      btns.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+      (action === 'next' ? btns[btns.length - 1] : btns[0]).setAttribute('data-bot-pick', '1');
+      return { ok: true };
+    }
+
+    // Chọn ngày: ô số khớp, không bị khóa, không phải ngày của tháng trước/sau
+    const BAD = /(disabled|invalid|outside|other|prev|next|gray|grey|muted|not-current)/i;
+    const cells = leafs.filter((l) => cal.contains(l) && +l.textContent.trim() === action.day);
+    const ok = cells.filter((l) => {
+      for (let a = l; a && a !== cal; a = a.parentElement) {
+        if (a.getAttribute('aria-disabled') === 'true' || a.disabled || BAD.test(String(a.className || ''))) return false;
+      }
+      return true;
+    });
+    // Ngày 1-6 có thể trùng ngày đầu tháng sau ở cuối lưới; ngày 23-31 trùng tháng trước ở đầu lưới
+    const pick = ok.length > 1 ? (action.day > 15 ? ok[ok.length - 1] : ok[0]) : ok[0];
+    if (!pick) return { ok: false, reason: `ngày ${action.day} đang bị khóa / không có trong lịch` };
+    (pick.closest('button, [role="button"], [role="gridcell"], td') || pick).setAttribute('data-bot-pick', '1');
+    return { ok: true };
+  }, action);
+}
+
+// Danh sách giờ đang mở: ưu tiên mục "HH:mm"; nếu là 2 cột cuộn thì chọn giờ ở cột trái, phút ở cột phải
+async function timeListPick(page, hh, mm, part) {
+  return page.evaluate(([hh, mm, part]) => {
+    const vis = (el) => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none'; };
+    const trigger = document.querySelector('[data-bot-sched="time"]');
+    const leafs = [...document.querySelectorAll('body *')].filter((el) => el.children.length === 0 && (vis(el) || el.closest('[style*="overflow"], [class*="scroll" i], [class*="list" i], [role="listbox"]')));
+    const notTrigger = (el) => !(trigger && (trigger === el || trigger.contains(el) || el.contains(trigger)));
+    const mark = (el) => { (el.closest('[role="option"], li, button') || el).setAttribute('data-bot-pick', '1'); return true; };
+    if (part === 'full') {
+      const full = leafs.find((el) => notTrigger(el) && (el.textContent || '').trim() === `${hh}:${mm}`);
+      return full ? { ok: true, mode: 'full', done: mark(full) } : { ok: false };
+    }
+    // Hai cột: gom ô "00".."59" theo cột (cùng tổ tiên cuộn), cột ít phần tử (<=24) là giờ
+    const two = leafs.filter((el) => notTrigger(el) && /^\d{2}$/.test((el.textContent || '').trim()));
+    const groups = new Map();
+    for (const el of two) {
+      let col = el.parentElement;
+      for (let i = 0; col && i < 4; i++, col = col.parentElement) {
+        const n = two.filter((o) => col.contains(o)).length;
+        if (n >= 12) break;
+      }
+      if (!col) continue;
+      if (!groups.has(col)) groups.set(col, []);
+      groups.get(col).push(el);
+    }
+    const cols = [...groups.entries()].filter(([, v]) => v.length >= 12)
+      .sort((a, b) => a[0].getBoundingClientRect().left - b[0].getBoundingClientRect().left);
+    if (cols.length < 2) return { ok: false, reason: `không thấy 2 cột giờ/phút (thấy ${cols.length})` };
+    const [hourCol, minCol] = cols;
+    const want = part === 'hour' ? hh : mm;
+    const el = (part === 'hour' ? hourCol : minCol)[1].find((e) => e.textContent.trim() === want);
+    if (!el) return { ok: false, reason: `không có ${part === 'hour' ? 'giờ' : 'phút'} ${want} trong danh sách` };
+    return { ok: true, mode: 'columns', done: mark(el) };
+  }, [hh, mm, part]);
+}
+
+// Bấm ô ngày/giờ đã đánh dấu; hộp 0x0 thì bấm phần tử con đang hiện, cuối cùng mới click bằng DOM
+async function clickSched(page, kind) {
+  const box = page.locator(`[data-bot-sched="${kind}"]`).first();
+  if (await box.click({ timeout: 3000 }).then(() => true).catch(() => false)) return;
+  const inner = box.locator('.Picker__value, span, div').filter({ visible: true }).first();
+  if (await inner.click({ timeout: 3000 }).then(() => true).catch(() => false)) return;
+  await box.evaluate((n) => {
+    for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) n.dispatchEvent(new MouseEvent(type, { bubbles: true }));
+    n.click();
+  });
+}
+
+async function setScheduleDropdown(page, target, screenshotsDir) {
+  const fail = async (msg) => {
+    const dom = await dumpScheduleDom(page, screenshotsDir);
+    throw new Error(`${msg} (đã lưu cấu trúc trang: ${dom})`);
+  };
+  const want = { y: target.getFullYear(), m: target.getMonth() + 1, d: target.getDate() };
+  const wantTime = fmtTime(target);
+  // Ô ngày có thể bị cắt chữ ("9 tháng 12, 20…") -> thiếu năm thì chỉ so ngày + tháng (hẹn tối đa 10 ngày nên không nhầm năm)
+  const sameDate = (a) => a && (a.y == null || a.y === want.y) && a.m === want.m && a.d === want.d;
+
+  let t = await findScheduleTriggers(page);
+  if (!t || !t.date || !t.time) await fail(`Không tìm thấy ô ngày/giờ hẹn kiểu mới (ngày: ${t?.date || '-'}, giờ: ${t?.time || '-'})`);
+
+  // Múi giờ trên TikTok phải trùng múi giờ máy chạy bot, nếu không video sẽ đăng lệch giờ
+  if (t.tz) {
+    const m = t.tz.match(/GMT\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?/i);
+    if (m) {
+      const tikTokOffset = (m[1] === '-' ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3] || 0));
+      const localOffset = -new Date().getTimezoneOffset();
+      if (tikTokOffset !== localOffset) {
+        await fail(`Múi giờ trên TikTok là ${t.tz} nhưng máy chạy bot là GMT${localOffset >= 0 ? '+' : ''}${localOffset / 60}; dừng để tránh đăng sai giờ`);
+      }
+    }
+  }
+
+  // --- Ngày ---
+  if (!sameDate(parseShownDate(t.date))) {
+    await clickSched(page, 'date');
+    await page.waitForTimeout(800);
+    let cur = await calendarDo(page, 'read');
+    if (!cur.ok) await fail(`Bấm ô ngày nhưng ${cur.reason}`);
+    if (!cur.month || !cur.year) {
+      // Không đọc được tháng đang hiện: chỉ chọn tiếp khi đích cùng tháng với ô ngày hiện tại, nếu không dừng (tránh chọn nhầm tháng)
+      const shown = parseShownDate(t.date);
+      if (!shown || shown.m !== want.m) await fail('Không đọc được tháng đang hiển thị trên lịch');
+    }
+    if (cur.month && cur.year) {
+      const diff = (want.y * 12 + want.m) - (cur.year * 12 + cur.month);
+      for (let i = 0; i < Math.abs(diff); i++) {
+        const nav = await calendarDo(page, diff > 0 ? 'next' : 'prev');
+        if (!nav.ok) await fail(`Không chuyển được tháng: ${nav.reason}`);
+        await clickMarked(page);
+        await page.waitForTimeout(500);
+      }
+    }
+    const dayRes = await calendarDo(page, { day: want.d });
+    if (!dayRes.ok) await fail(`Không chọn được ngày: ${dayRes.reason}`);
+    await clickMarked(page);
+    await page.waitForTimeout(800);
+    t = await findScheduleTriggers(page);
+    if (!sameDate(parseShownDate(t?.date))) await fail(`Chọn ngày hẹn không được (muốn ${fmtDate(target)}, ô đang là "${t?.date}")`);
+  }
+
+  // --- Giờ ---
+  if (t.time !== wantTime) {
+    await clickSched(page, 'time');
+    await page.waitForTimeout(800);
+    const hh = pad2(target.getHours());
+    const mm = pad2(target.getMinutes());
+    const full = await timeListPick(page, hh, mm, 'full');
+    if (full.ok) {
+      await clickMarked(page);
+    } else {
+      const h = await timeListPick(page, hh, mm, 'hour');
+      if (!h.ok) await fail(`Không chọn được giờ: ${h.reason}`);
+      await clickMarked(page);
+      await page.waitForTimeout(500);
+      const mi = await timeListPick(page, hh, mm, 'minute');
+      if (!mi.ok) await fail(`Không chọn được phút: ${mi.reason}`);
+      await clickMarked(page);
+    }
+    await page.waitForTimeout(800);
+    t = await findScheduleTriggers(page);
+    // Popup giờ còn mở thì đóng bằng cách bấm vào nhãn "Thời điểm đăng"
+    await page.getByText(/^(Thời điểm đăng|When to post)$/i).first().click({ timeout: 2000 }).catch(() => {});
+    await page.waitForTimeout(500);
+    t = (await findScheduleTriggers(page)) || t;
+    if (t?.time !== wantTime) await fail(`Chọn giờ hẹn không được (muốn ${wantTime}, ô đang là "${t?.time}")`);
+  }
+
+  console.error(`⏰ Đã đặt lịch đăng (giao diện mới): ${t.time} — ${t.date}${t.tz ? ` — ${t.tz}` : ''}`);
+}
+
 // "Thời điểm đăng" -> Lên lịch -> chọn ngày trong lịch -> chọn giờ/phút trong 2 cột cuộn. Kiểm tra lại giá trị ô.
-async function setSchedule(page, target) {
-  const container = page.locator('[data-e2e="schedule_container"]');
-  await container.scrollIntoViewIfNeeded();
-  await container.locator('input[type="radio"][value="schedule"]').check({ force: true })
-    .catch(() => container.getByText(/^(Lên lịch|Schedule)$/i).first().click());
-  const inputs = container.locator('.scheduled-picker input');
-  await inputs.nth(1).waitFor({ state: 'visible', timeout: 10000 });
-  const timeInput = inputs.nth(0);
-  const dateInput = inputs.nth(1);
-  const closePicker = () => container.getByText(/^(Thời điểm đăng|When to post)$/i).first().click().catch(() => {});
+async function setSchedule(page, target, screenshotsDir) {
+  // 1. Tìm và click trực tiếp vào nhãn/chữ "Lên lịch" để kích hoạt React state.
+  // Tuyệt đối không dùng .check({ force: true }) trên thẻ input radio ẩn vì React không nhận event click.
+  const scheduleRadio = page.locator('[data-e2e="schedule_container"]').getByText(/^(Lên lịch|Schedule)$/i).last()
+    .or(page.locator('label, [class*="radio" i], [role="radio"]').filter({ hasText: /^(Lên lịch|Schedule)$/i }).last())
+    .or(page.getByText(/^(Lên lịch|Schedule)$/i).last());
+
+  await scheduleRadio.scrollIntoViewIfNeeded().catch(() => {});
+  await scheduleRadio.click({ force: true }).catch(() => {});
+  await page.waitForTimeout(1000);
+
+  const container = page.locator('[data-e2e="schedule_container"]')
+    .or(page.locator('.schedule-container, [class*="schedule" i]'))
+    .first();
+
+  // Giao diện mới: ngày/giờ là dropdown (không phải 2 ô input) -> xử lý riêng.
+  // Đợi tối đa 10s để biết đang là giao diện nào.
+  // Bấm lại "Lên lịch" nếu lần bấm đầu chưa ăn (radio thật là input value="schedule" trong schedule_container)
+  const reclickSchedule = async () => {
+    const radio = page.locator('input[type="radio"][value="schedule"]').first();
+    if (await radio.count().catch(() => 0)) {
+      const label = radio.locator('xpath=ancestor::label[1]');
+      if (await label.count().catch(() => 0)) await label.click({ timeout: 3000 }).catch(() => {});
+      else await radio.click({ force: true, timeout: 3000 }).catch(() => {});
+    } else {
+      await scheduleRadio.click({ force: true, timeout: 3000 }).catch(() => {});
+    }
+  };
+  let lastT = null;
+  for (let i = 0; i < 20; i++) {
+    if (i === 4 || i === 10) await reclickSchedule();
+    const t = await findScheduleTriggers(page);
+    lastT = t;
+    if (t && t.date && t.time) {
+      const legacyInputs = await container.locator('.scheduled-picker input').filter({ visible: true }).count().catch(() => 0);
+      if (legacyInputs < 2) return setScheduleDropdown(page, target, screenshotsDir);
+      break;
+    }
+    if (await container.locator('.scheduled-picker input').filter({ visible: true }).count().catch(() => 0) >= 2) break;
+    await page.waitForTimeout(500);
+  }
+
+  // Đợi các ô input chọn ngày & giờ xuất hiện
+  let inputs = container.locator('.scheduled-picker input, [class*="picker" i] input, input[type="text"]').filter({ visible: true });
+  try {
+    await inputs.first().waitFor({ state: 'visible', timeout: 5000 });
+  } catch (_) {
+    // Nếu chưa hiện, thử click radio button hoặc label một lần nữa
+    const radioInput = container.locator('input[type="radio"]').last();
+    if (await radioInput.isVisible().catch(() => false)) {
+      await radioInput.click({ force: true }).catch(() => {});
+    } else {
+      await page.getByText(/^(Lên lịch|Schedule)$/i).last().click({ force: true }).catch(() => {});
+    }
+    await inputs.first().waitFor({ state: 'visible', timeout: 8000 });
+  }
+
+  const count = await inputs.count();
+  if (count < 2) {
+    // Ô ngày/giờ kiểu mới có thể chỉ hiện sau lần bấm lại ở trên -> dò lại trước khi báo lỗi
+    for (let i = 0; i < 6; i++) {
+      const t = await findScheduleTriggers(page);
+      lastT = t;
+      if (t && t.date && t.time) return setScheduleDropdown(page, target, screenshotsDir);
+      await page.waitForTimeout(500);
+    }
+    const diag = await scheduleDiag(page, lastT);
+    const dom = await dumpScheduleDom(page, screenshotsDir);
+    throw new Error(`Không tìm thấy đủ 2 ô ngày & giờ hẹn (chỉ thấy ${count} ô; đã lưu cấu trúc trang: ${dom}) [chẩn đoán: ${diag}]`);
+  }
+
+  let timeInput = null;
+  let dateInput = null;
+
+  for (let i = 0; i < count; i++) {
+    const inp = inputs.nth(i);
+    const val = (await inp.inputValue().catch(() => '')).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(val) || val.includes('-')) {
+      dateInput = inp;
+    } else if (/^\d{1,2}:\d{2}$/.test(val) || val.includes(':')) {
+      timeInput = inp;
+    }
+  }
+
+  if (!dateInput && !timeInput) {
+    timeInput = inputs.nth(0);
+    dateInput = inputs.nth(1);
+  } else if (!dateInput) {
+    dateInput = (timeInput === inputs.nth(0)) ? inputs.nth(1) : inputs.nth(0);
+  } else if (!timeInput) {
+    timeInput = (dateInput === inputs.nth(0)) ? inputs.nth(1) : inputs.nth(0);
+  }
+
+  const closePicker = () => page.locator('body').click({ position: { x: 10, y: 10 } }).catch(() => {});
 
   // Ngày: chuyển tháng bằng mũi tên (so với ngày đang chọn), rồi bấm ô ngày "valid"
   const wantDate = fmtDate(target);
   if ((await dateInput.inputValue()) !== wantDate) {
     await dateInput.click();
-    const cal = container.locator('.calendar-wrapper');
+    const cal = container.locator('.calendar-wrapper, [class*="calendar" i]').first();
     await cal.waitFor({ state: 'visible', timeout: 5000 });
     const [cy, cm] = (await dateInput.inputValue()).split('-').map(Number);
     const diff = (target.getFullYear() * 12 + target.getMonth() + 1) - (cy * 12 + cm);
     for (let i = 0; i < Math.abs(diff); i++) {
-      const arrows = cal.locator('.month-header-wrapper .arrow');
+      const arrows = cal.locator('.month-header-wrapper .arrow, [class*="arrow" i]');
       await (diff > 0 ? arrows.last() : arrows.first()).click();
       await page.waitForTimeout(400);
     }
-    await cal.locator('span.day.valid').filter({ hasText: new RegExp(`^${target.getDate()}$`) }).first().click();
+    await cal.locator('span.day.valid, [class*="day" i]:not([class*="disabled" i])').filter({ hasText: new RegExp(`^${target.getDate()}$`) }).first().click();
     await page.waitForTimeout(800);
     if (await cal.isVisible().catch(() => false)) await closePicker();
   }
@@ -454,10 +941,10 @@ async function setSchedule(page, target) {
   const wantTime = fmtTime(target);
   if ((await timeInput.inputValue()) !== wantTime) {
     await timeInput.click();
-    const picker = container.locator('.tiktok-timepicker-time-picker-container');
+    const picker = container.locator('.tiktok-timepicker-time-picker-container, [class*="timepicker" i], [class*="time-picker" i]').first();
     await picker.waitFor({ state: 'visible', timeout: 5000 });
     const pick = async (side, value) => {
-      const opt = picker.locator(`.tiktok-timepicker-option-text.tiktok-timepicker-${side}`).filter({ hasText: new RegExp(`^${value}$`) }).first();
+      const opt = picker.locator(`.tiktok-timepicker-option-text.tiktok-timepicker-${side}, [class*="${side}" i] [class*="option" i], [class*="option" i]`).filter({ hasText: new RegExp(`^${value}$`) }).first();
       await opt.scrollIntoViewIfNeeded();
       await opt.click();
       await page.waitForTimeout(500);
@@ -550,18 +1037,7 @@ async function uploadToTikTok({ videoPath, thumbnailPath, caption = '', product 
       }
     }
 
-    // 4. Ảnh bìa
-    if (thumbnailPath && fs.existsSync(thumbnailPath)) {
-      console.error('🖼️ Đổi ảnh bìa...');
-      try {
-        await setCover(page, thumbnailPath);
-      } catch (e) {
-        console.error('⚠️ Không đổi được ảnh bìa:', e.message);
-        warnings.push('Không đổi được ảnh bìa (dùng ảnh bìa mặc định)');
-        await page.keyboard.press('Escape').catch(() => {});
-        await shot(page, screenshotsDir, 'cover_failed');
-      }
-    }
+    // 4. Ảnh bìa: Đã bỏ bước cài đặt ảnh bìa theo yêu cầu (TikTok tự dùng ảnh bìa mặc định từ video)
 
     // 4b. Hẹn giờ đăng bằng "Lên lịch" của TikTok. Lỗi thì KHÔNG đăng (tránh đăng sai giờ)
     let scheduledFor = null;
@@ -574,7 +1050,7 @@ async function uploadToTikTok({ videoPath, thumbnailPath, caption = '', product 
           warnings.push(note);
         }
         console.error(`⏰ Hẹn giờ đăng TikTok: ${fmtVN(target)}...`);
-        await setSchedule(page, target);
+        await setSchedule(page, target, screenshotsDir);
         scheduledFor = target;
       } catch (e) {
         console.error('⚠️ Không hẹn giờ được:', e.message);
@@ -608,7 +1084,7 @@ async function uploadToTikTok({ videoPath, thumbnailPath, caption = '', product 
     if (!autoPost || blockReason) {
       if (blockReason) onProgress(`⚠️ ${blockReason}`);
       console.error('⏸️ Chế độ duyệt tay -> đợi bạn kiểm tra và tự bấm Đăng, rồi đóng trình duyệt');
-      onProgress('⏸️ Đã điền sẵn video + caption + ảnh bìa trên TikTok. Vào máy kiểm tra, tự bấm ĐĂNG/LÊN LỊCH rồi đóng trình duyệt (tối đa 30 phút).');
+      onProgress('⏸️ Đã điền sẵn video + caption trên TikTok. Vào máy kiểm tra, tự bấm ĐĂNG/LÊN LỊCH rồi đóng trình duyệt (tối đa 30 phút).');
       const reviewDeadline = Date.now() + REVIEW_TIMEOUT_MS;
       while (!closedByUser && Date.now() < reviewDeadline) await new Promise((r) => setTimeout(r, 2000));
       if (!closedByUser) await context.close();
@@ -672,21 +1148,21 @@ async function uploadToTikTok({ videoPath, thumbnailPath, caption = '', product 
   }
 }
 
-// Tìm video / thumbnail / caption trong 1 thư mục kết quả (results/result_xxx)
+// Tìm video / caption trong 1 thư mục kết quả (ưu tiên video 1080p nếu có)
 function loadResultDir(dir) {
   const files = fs.readdirSync(dir);
   const find = (re) => files.find((f) => re.test(f));
-  const video = find(/^video\./);
-  const thumb = find(/^thumbnail\./);
+  const v1080 = find(/1080/i);
+  const vOrig = find(/original/i);
+  const video = v1080 || vOrig || find(/^video\./) || files.find((f) => /\.(mp4|mov|webm)$/i.test(f));
   const caption = find(/^caption\.txt$/);
   return {
     videoPath: video && path.join(dir, video),
-    thumbnailPath: thumb && path.join(dir, thumb),
     caption: caption ? fs.readFileSync(path.join(dir, caption), 'utf8') : ''
   };
 }
 
-module.exports = { uploadToTikTok, loadResultDir, addProductLink, setSchedule, normalizeSchedule };
+module.exports = { uploadToTikTok, loadResultDir, addProductLink, setSchedule, normalizeSchedule, parseShownDate };
 
 // Giờ hẹn dạng "HH:mm" (hôm nay, qua rồi thì ngày mai) hoặc "YYYY-MM-DD HH:mm"
 function parseScheduleArg(text) {

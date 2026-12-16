@@ -82,4 +82,12 @@ function killPreviousInstances({
   }
 }
 
-module.exports = { killPreviousInstances };
+// Các tiến trình "node <script>" của project đang chạy (không tính chính tiến trình này)
+function findInstances(script) {
+  const scriptFile = path.join(PROJECT_DIR, script);
+  return listProcesses()
+    .filter((p) => p.pid !== process.pid)
+    .filter((p) => isOurScript(p, scriptFile));
+}
+
+module.exports = { killPreviousInstances, findInstances };

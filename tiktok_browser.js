@@ -26,7 +26,8 @@ function cleanStaleLocks(dir) {
 
 // Dùng Google Chrome thật (channel "chrome") — TikTok dễ chặn Chromium của Playwright
 // và Chromium không phát được MP4 khi xem trước video lúc upload.
-async function launchTikTok({ headless = false } = {}) {
+// keepActive: không cho Chrome giảm tốc khi cửa sổ bị thu nhỏ / che (tiktok_watch chạy nền khi bạn thu nhỏ cửa sổ)
+async function launchTikTok({ headless = false, keepActive = false } = {}) {
   // TikTok lưu thêm dữ liệu video vào IndexedDB, không bị --disk-cache-size giới hạn
   trimProfileCache(TIKTOK_USER_DATA_DIR, { extraDirs: ['Default/IndexedDB'] });
   cleanStaleLocks(TIKTOK_USER_DATA_DIR);
@@ -34,6 +35,7 @@ async function launchTikTok({ headless = false } = {}) {
   const context = await chromium.launchPersistentContext(TIKTOK_USER_DATA_DIR, {
     channel: process.env.TIKTOK_BROWSER_CHANNEL || 'chrome',
     headless,
+    permissions: ['clipboard-read', 'clipboard-write'],
     args: [
       '--disable-blink-features=AutomationControlled',
       '--no-restore-session-state',
@@ -43,7 +45,7 @@ async function launchTikTok({ headless = false } = {}) {
       `--media-cache-size=${MEDIA_CACHE_SIZE_BYTES}`,
       // Chỉ cần các cờ này nếu phải chạy khi cửa sổ bị che/tắt màn hình.
       // Bật mặc định khiến Chrome không hạ tài nguyên khi chạy nền.
-      ...(process.env.TIKTOK_KEEP_ACTIVE === 'true' ? [
+      ...((process.env.TIKTOK_KEEP_ACTIVE === 'true' || keepActive) ? [
         '--disable-backgrounding-occluded-windows',
         '--disable-renderer-backgrounding',
         '--disable-background-timer-throttling'

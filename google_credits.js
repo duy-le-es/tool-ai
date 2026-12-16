@@ -11,6 +11,9 @@ const cache = new Map(); // dir -> { at, value }
 const running = new Map(); // dir -> Promise đang lấy credit (tránh mở 2 Chrome cùng lúc trên cùng hồ sơ)
 
 const toNumber = (s) => (s == null ? null : Number(String(s).replace(/[.,\s]/g, '')));
+// Google One hiển thị theo ngôn ngữ của từng hồ sơ Chrome. Hiện hỗ trợ Anh/Việt.
+const FLOW_CREDITS_HEADING_RE = /(?:Google Flow credits|Tín dụng Google Flow)/i;
+const AI_CREDITS_HEADING_RE = /(?:AI credits|Tín dụng AI)/i;
 
 /**
  * Lấy số credit Google Flow còn lại + email của tài khoản trong hồ sơ Chrome `dir`.
@@ -26,18 +29,20 @@ async function fetchFlowCredits(dir) {
     const page = context.pages()[0] || await context.newPage();
     await page.goto(CREDITS_URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
     if (/accounts\.google\.com/.test(page.url())) throw new Error('Google chưa đăng nhập');
-    await page.getByText(/Flow credits/i).first().waitFor({ timeout: 30000 });
+    // Không dùng riêng nhãn tiếng Anh: mỗi profile có thể dùng ngôn ngữ khác nhau.
+    await page.getByText(FLOW_CREDITS_HEADING_RE).first().waitFor({ timeout: 30000 });
     await page.waitForTimeout(1500);
     const text = await page.evaluate(() => document.body.innerText);
-    // Vd: "Google Flow credits\n625\n0 daily Flow credits remaining. ... AI credits\n0"
-    const flow = text.match(/Google Flow credits\s*\n\s*([\d.,]+)/i);
-    const daily = text.match(/([\d.,]+)\s+daily Flow credits remaining/i);
-    const ai = text.match(/(?:^|\n)\s*AI credits\s*\n\s*([\d.,]+)/i);
+    // EN: "Google Flow credits\n625\n0 daily Flow credits remaining. ... AI credits\n0"
+    // VI: "Tín dụng Google Flow\n878\nCòn 50 tín dụng Flow hằng ngày. ... Tín dụng AI\n0"
+    const flow = text.match(new RegExp(`${FLOW_CREDITS_HEADING_RE.source}\\s*\\n\\s*([\\d.,]+)`, 'i'));
+    const daily = text.match(/([\d.,]+)\s+daily Flow credits remaining|(?:Còn\s+)?([\d.,]+)\s+tín dụng Flow hằng ngày/i);
+    const ai = text.match(new RegExp(`(?:^|\\n)\\s*${AI_CREDITS_HEADING_RE.source}\\s*\\n\\s*([\\d.,]+)`, 'i'));
     if (!flow) throw new Error('Không đọc được số credit trên trang Google One');
     // Ảnh đại diện góc phải: aria-label "Google Account: Tên (email@gmail.com)"
     const label = await page.locator('[aria-label*="@"]').first().getAttribute('aria-label', { timeout: 3000 }).catch(() => '');
     const email = (label || '').match(/[\w.+-]+@[\w-]+(\.[\w-]+)+/)?.[0] || null;
-    return { flow: toNumber(flow[1]), daily: toNumber(daily?.[1]), ai: toNumber(ai?.[1]), email, at: new Date() };
+    return { flow: toNumber(flow[1]), daily: toNumber(daily?.[1] || daily?.[2]), ai: toNumber(ai?.[1]), email, at: new Date() };
   } finally {
     await context.close().catch(() => {});
   }
@@ -55,15 +60,18 @@ async function getFlowCredits(dir, { force = false } = {}) {
   return running.get(dir);
 }
 
-// Lấy credit của tất cả tài khoản (song song, mỗi tài khoản 1 hồ sơ riêng). Lỗi của từng tài khoản nằm trong `error`.
+// Lấy credit lần lượt từng tài khoản để chỉ có tối đa một Chrome đọc credit chạy cùng lúc.
+// Lỗi của từng tài khoản nằm trong `error`.
 async function getAllAccountCredits({ force = false } = {}) {
-  return Promise.all(listGoogleAccounts().map(async (acc) => {
+  const accounts = [];
+  for (const acc of listGoogleAccounts()) {
     try {
-      return { ...acc, credits: await getFlowCredits(acc.dir, { force }) };
+      accounts.push({ ...acc, credits: await getFlowCredits(acc.dir, { force }) });
     } catch (e) {
-      return { ...acc, error: e.message.split('\n')[0].slice(0, 120) };
+      accounts.push({ ...acc, error: e.message.split('\n')[0].slice(0, 120) });
     }
-  }));
+  }
+  return accounts;
 }
 
 // Đợi các lần lấy credit đang chạy xong, để automation.js mở được hồ sơ Chrome
