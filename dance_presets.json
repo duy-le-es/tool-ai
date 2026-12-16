@@ -1,0 +1,31 @@
+{
+  "_ghi_chu": [
+    "Vũ đạo CỐ ĐỊNH chép lại từ video mẫu (dance_prompt.js dùng khi có preset, thay cho bộ động tác ngẫu nhiên dance_moves.json).",
+    "sourceSeconds: độ dài đoạn nhảy trong video gốc; mốc from/to của steps tính theo video gốc, bot tự co giãn theo thời lượng video cần tạo.",
+    "Trái/phải là tay của người mẫu; ghi thêm vị trí trong khung hình để model khỏi nhầm.",
+    "face: biểu cảm khuôn mặt xuyên suốt; mỗi step cũng ghi biểu cảm riêng của đoạn đó.",
+    "sing: false = không nhép/hát (video gốc chỉ cười), trừ khi người dùng gửi lời."
+  ],
+  "mo_loi_cho_em": {
+    "label": "Mở lối cho em",
+    "source": "videos/Mở lối cho em.mp4",
+    "sourceSeconds": 8.5,
+    "bpm": 90,
+    "sing": false,
+    "style": "a soft, slow, graceful and feminine dance, smooth flowing arms, gentle hand gestures, no jumping, no fast moves",
+    "face": "sweet and gentle the whole time: soft closed-lip smile at the start, a shy hidden smile behind her arm, then a big happy smile with teeth and playful winks",
+    "steps": [
+      { "from": 0, "to": 1.5,
+        "text": "facing the camera with her head gently tilted and a soft sweet closed-lip smile, she offers her palms up in front of her chest one after the other, right hand then left hand, slow and graceful like presenting a gift" },
+      { "from": 1.5, "to": 2.2,
+        "text": "she lays both forearms horizontally in front of her chest, palms down, one above the other, then crosses them into a soft X with loose fists, still smiling at the camera" },
+      { "from": 2.2, "to": 3,
+        "text": "she raises her right arm and lays the forearm flat and horizontal ABOVE her forehead like a headband, elbow pointing out to the side, hand past the other side of her head, the arm NOT touching her eyes or face; her left forearm lies across her waist; she ducks her head and peeks out from under the arm with a shy smile" },
+      { "from": 3, "to": 3.5,
+        "text": "she sweeps her right arm straight up high and her left arm out sideways, both hands open and soft" },
+      { "from": 3.5, "to": 8.5,
+        "text": "she holds one elegant swan-like pose: right arm (left side of the frame) stretched up high above her head, elbow slightly bent, hand curving toward her head, fingers relaxed and spread apart (no OK sign, thumb not touching fingers); left arm reaching out sideways AWAY from her body at hip height, NOT on her hip, elbow slightly bent, wrist dropped so the hand hangs down softly; her upper body leans and turns toward her left (right side of the frame), head tilted down, eyes looking down at her lower hand, not at the camera; big happy smile with teeth, winking twice; she sways gently on the beat while holding the pose, hair swaying" }
+    ],
+    "audio": "soft romantic Vietnamese-style pop ballad instrumental, gentle piano and strings with a light beat, no vocals, no speech"
+  }
+}

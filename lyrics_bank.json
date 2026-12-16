@@ -1,0 +1,25 @@
+{
+  "_ghi_chu": [
+    "Kho lời hát tiếng Anh tự viết (không lấy từ bài hát có thật) để người mẫu tự hát khi người dùng không gửi lời kèm ảnh.",
+    "Mỗi mục là 1 cặp câu có vần. dance_prompt.js chọn ngẫu nhiên theo thời lượng (~1.8 từ/giây), tránh lặp các cặp vừa dùng.",
+    "Thêm/bớt cặp câu thoải mái: giữ câu ngắn 6-10 từ, vui, tự tin, hợp chủ đề thời trang / nhảy."
+  ],
+  "couplets": [
+    ["Turn it up, I'm shining like the morning sun", "New fit on, I'm ready for the night to run"],
+    ["Every step I take, the street becomes my stage", "Colors on my skin, I'm turning every page"],
+    ["Spin around, spin around, let the whole world see", "Nothing in this world can take this glow from me"],
+    ["Hands up high, we're dancing in the summer light", "Heartbeat on the bass, it's gonna be alright"],
+    ["Look at me now, I'm feeling brand new", "Dressed up in dreams, and the dreams come true"],
+    ["Oh oh oh, I'm living for the moment", "Oh oh oh, this feeling, I'm gonna own it"],
+    ["Bright lights, soft style, every eye on me", "Moving to the rhythm, setting my heart free"],
+    ["Don't stop, don't stop, keep the music loud", "I'm a little bit of sunshine in the crowd"],
+    ["Confidence is all I'm wearing here tonight", "Every little detail feeling oh so right"],
+    ["Step left, step right, feel the beat go on", "Shining in the mirror from the dusk to dawn"],
+    ["So cute, so cool, yeah you know it's true", "This is my vibe and I'm sharing it with you"],
+    ["Feel the fabric flowing, feel the music rise", "Sparkle in my smile and a sparkle in my eyes"],
+    ["Na na na, I'm dancing on my own", "Na na na, I'm making this my home"],
+    ["Click, flash, pose, I'm ready for the show", "Turn around, turn around, now everybody knows"],
+    ["Sunday morning feeling, Friday night mood", "Got my favorite outfit and a happy attitude"],
+    ["Hey hey, put your hands up in the air", "Feeling like a superstar with nothing but flair"]
+  ]
+}

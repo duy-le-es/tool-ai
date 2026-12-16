@@ -1,0 +1,54 @@
+// Prompt Flow 5 "Giày và Áo quần": người mẫu đứng nghiêng 3/4, khoanh tay, cúi ngắm đôi giày,
+// nhón gót xoay mũi giày, quay đầu nhìn kệ, vén tóc. Chép nhịp từ video mẫu (videos/fb/fb_reel_4949585661951234.mp4, giây 4-8).
+// Bản 6s đã duyệt (videos/fb/result3.mp4). Bản 8s thêm một lượt xoay mũi giày + dồn trọng tâm để không đứng yên.
+//
+//   const { buildShoePrompt } = require('./shoe_prompt');
+//   const r = buildShoePrompt({ seconds: 6, productType: 'Giày sneaker', music: true });  // r.prompt, r.moves, r.seconds
+
+const INTRO = [
+  'The young woman stands in a relaxed three-quarter side view, arms crossed under her chest, looking down at her own sneakers most of the time.',
+  'All movements are small, slow and casual, like quietly checking out her new shoes, not posing.',
+  'Both soles stay on the floor; she never lifts or kicks a whole foot off the ground.',
+  'Her body stays in the same three-quarter side angle for the entire video.'
+];
+
+const STEPS = {
+  heel_swivel: 'she raises only the heel of her front foot, keeping the toe of the sneaker pressed on the floor, and gently swivels it left and right, knees softly bending, weight shifting gently',
+  weight_shift: 'she sets the heel back down flat and shifts her weight onto the back leg with a small relaxed knee pop, still looking down at the shoes',
+  look_shelf: 'she lifts her head and turns only her head to the side, looking at the shoe shelves for a moment, her body angle unchanged, front foot tilting slightly at the ankle with the toe still on the floor',
+  hair_tuck: 'without turning her body, she uncrosses her right arm, tucks her hair behind her ear, then crosses her arms again and looks back down at her shoes',
+  heel_again: 'she raises the heel of her front foot again, toe on the floor, and slowly swivels it once more, admiring the sneaker',
+  settle: 'she sets the foot down, shifts her weight softly from one leg to the other and stays looking down at her shoes, arms crossed'
+};
+
+// Mốc thời gian theo số giây video (Flow 5 có 6s và 8s)
+const TIMELINES = {
+  6: [[0, 2.5, 'heel_swivel'], [2.5, 3.5, 'weight_shift'], [3.5, 4.5, 'look_shelf'], [4.5, 6, 'hair_tuck']],
+  8: [[0, 2.5, 'heel_swivel'], [2.5, 3.5, 'weight_shift'], [3.5, 4.5, 'look_shelf'], [4.5, 6, 'hair_tuck'], [6, 7, 'heel_again'], [7, 8, 'settle']]
+};
+
+const fmt = (n) => String(Number(n.toFixed(1)));
+
+function buildShoePrompt({ seconds = 6, productType = '', music = true } = {}) {
+  const key = TIMELINES[seconds] ? seconds : 6;
+  const steps = TIMELINES[key];
+  const product = String(productType || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  const prompt = [
+    `${key}s vertical 9:16 video, one continuous take, static camera, starting from the starting image.`,
+    'Low camera angle at knee height, wide lens, full body from head to toe, shoe store background with shelves of sneakers.',
+    ...INTRO,
+    ...steps.map(([a, b, id]) => `${fmt(a)}–${fmt(b)}s: ${STEPS[id]}.`),
+    'Calm, neutral expression, lips closed, not smiling. She never looks at the camera; her chest and face never face the camera. She does not talk or sing.',
+    `Keep her face, hair, outfit, the sneakers${product ? ` (${product})` : ''} and the background exactly as in the starting image, unchanged in every frame. ` +
+      'Photorealistic iPhone look, sharp, realistic hands with five fingers.',
+    'No camera movement, no zoom, no cuts, no text, no subtitles, no watermark.',
+    music ? 'Audio: soft, trendy, chill background music, no vocals, no speech, no narration.' : 'Audio: quiet store ambience only, no music, no speech.'
+  ].join('\n');
+  return { prompt, seconds: key, moves: steps.map(([, , id]) => ({ id })), lyrics: [], music };
+}
+
+module.exports = { buildShoePrompt, TIMELINES };
+
+if (require.main === module) {
+  console.log(buildShoePrompt({ seconds: Number(process.argv[2]) || 6, productType: process.argv[3] || '' }).prompt);
+}
