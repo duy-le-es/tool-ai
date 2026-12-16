@@ -7,6 +7,10 @@ const https = require('https');
 // khi mạng chập chờn (ETIMEDOUT / ECONNRESET...). Ghi ra file tạm rồi đổi tên để không để lại ảnh hỏng.
 const TG_FILE_AGENT = new https.Agent({ family: 4, keepAlive: true });
 const hideToken = (text) => String(text || '').replace(/bot\d+:[A-Za-z0-9_-]+/g, 'bot<token>');
+// Nhớ file_id của ảnh người dùng gửi (theo đường dẫn file đã tải) để gửi lại sang group kết quả,
+// dùng được cả khi file trên máy đã bị dọn.
+const photoFileIds = new Map(); // đường dẫn ảnh -> file_id
+const photosOf = (paths) => (paths || []).map((p) => photoFileIds.get(p)).filter(Boolean);
 async function downloadTelegramPhoto(ctx, fileId, dest, { attempts = 4 } = {}) {
   let lastError;
   for (let i = 1; i <= attempts; i++) {
@@ -22,6 +26,7 @@ async function downloadTelegramPhoto(ctx, fileId, dest, { attempts = 4 } = {}) {
         writer.on('error', reject);
       });
       fs.renameSync(tmp, dest);
+      photoFileIds.set(dest, fileId);
       if (i > 1) console.log(`✅ Tải ảnh Telegram thành công ở lần thử ${i}`);
       return dest;
     } catch (err) {
@@ -47,6 +52,7 @@ const { recordDanceHistory, splitLyrics, lyricsTimeline } = require('./dance_pro
 const { postProcessDance } = require('./dance_post');
 const { startShoe, shoeModelImage, DURATIONS: SHOE_DURATIONS, DEFAULT_DURATION: SHOE_DEFAULT_DURATION, CATEGORIES: SHOE_CATEGORIES, DEFAULT_CATEGORY: SHOE_DEFAULT_CATEGORY } = require('./automation_shoe');
 const { postProcessShoe, specsText, introFor: shoeIntroFor } = require('./shoe_post');
+const { createResultPublisher, formatPostText } = require('./result_group');
 const { killPreviousInstances } = require('./kill_previous');
 const { getWatchStatus, startWatch, stopWatch, checkTikTokLogin, monitorWatch } = require('./tiktok_watch_control');
 require('dotenv').config();
@@ -154,6 +160,7 @@ bot.telegram.callApi = async function (method, payload, options) {
 //   CHAT_FASHION_ID:      group "Thời trang nữ"  -> flow Thời trang nữ (xem mục "Flow Thời trang nữ" cuối file)
 //   CHAT_SOLO_ID:         group "Thời trang 1 người" -> video nhảy 1 người mẫu (xem mục "Flow Thời trang 1 người" cuối file)
 //   CHAT_SHOE_ID:         group "Giày và Áo quần" -> chọn 👟 Giày / 👗 Áo quần, 6s/8s + intro + chữ slogan (xem mục "Flow Giày và Áo quần" cuối file)
+//   CHAT_RESULT_ID:       group tổng hợp -> CHỈ nhận ảnh gốc + content + hashtag + video thành phẩm của mọi flow, không nhận lệnh
 // Chưa đặt CHAT_TIKTOK_WATCH_ID / CHAT_REVIEW_ID thì giữ cách cũ: chat nào cũng dùng được mọi thứ.
 const CHAT_TIKTOK_WATCH_ID = (process.env.CHAT_TIKTOK_WATCH_ID || '').trim();
 const CHAT_REVIEW_ID = (process.env.CHAT_REVIEW_ID || '').trim();
@@ -162,6 +169,9 @@ const CHAT_FASHION_ID = (process.env.CHAT_FASHION_ID || '').trim();
 const CHAT_SOLO_ID = (process.env.CHAT_SOLO_ID || '').trim();
 // Nhận nhiều group, cách nhau dấu phẩy (VD group thường + supergroup cùng tên)
 const CHAT_SHOE_IDS = new Set(String(process.env.CHAT_SHOE_ID || '').split(',').map((x) => x.replace(/#.*/, '').trim()).filter(Boolean));
+const CHAT_RESULT_ID = (process.env.CHAT_RESULT_ID || '').trim();
+const publishResult = createResultPublisher(bot.telegram, CHAT_RESULT_ID);
+if (CHAT_RESULT_ID) deliveringChats.add(Number(CHAT_RESULT_ID)); // tin ở group kết quả không bao giờ là tin trung gian
 const ROUTING_ENABLED = Boolean(CHAT_TIKTOK_WATCH_ID && CHAT_REVIEW_ID);
 
 const isStartCommand = (ctx) => /^\/start(@\w+)?(\s|$)/.test(ctx.message?.text || '');
@@ -169,6 +179,7 @@ const isWatchUpdate = (ctx) =>
   /^\/tiktok(@\w+)?(\s|$)/.test(ctx.message?.text || '') || /^watch_/.test(ctx.callbackQuery?.data || '');
 
 bot.use(async (ctx, next) => {
+  if (CHAT_RESULT_ID && String(ctx.chat?.id) === CHAT_RESULT_ID) return;
   if (!ROUTING_ENABLED) return next();
   const chatId = ctx.chat?.id === undefined ? '' : String(ctx.chat.id);
   if (!chatId) return next();
@@ -570,6 +581,12 @@ async function buildUpscaledDeliverables(paths, numbers, ctx) {
   }
 }
 
+// Tin video đưa sang group kết quả: chỉ bản chuẩn (bản cuối). Ghép / chuẩn hóa lỗi, gửi lẻ từng video thì lấy hết.
+function finalMessages(items, messages, tiktokPath) {
+  const last = items.length - 1;
+  return items[last]?.path === tiktokPath ? [messages[last]] : messages;
+}
+
 // Gửi video / thumbnail / caption về Telegram (và đăng TikTok nếu có hẹn giờ)
 async function deliverVideo(ctx, result, { account, imagePaths, product, videoDuration, scheduleAt } = {}) {
     const chatId = Number(ctx.chat.id);
@@ -596,6 +613,7 @@ async function deliverVideo(ctx, result, { account, imagePaths, product, videoDu
     try {
       const files = result.files || {};
       let videoSent = false;
+      let videoMsg = null;
       // Gửi ảnh chụp màn hình kết quả hiện tại trước (cả khi thành công) để đối chiếu với video.
       if (result.success && result.screenshotPath && fs.existsSync(result.screenshotPath)) {
         await ctx.replyWithPhoto({ source: result.screenshotPath }, { caption: '📸 Màn hình kết quả trên Flow' })
@@ -619,9 +637,9 @@ async function deliverVideo(ctx, result, { account, imagePaths, product, videoDu
               console.error('⚠️ Gửi dạng video lỗi, gửi dạng file:', e.message);
               return ctx.replyWithDocument({ source: prepared.path }, { caption: '🎞️ Video 1: Video hoàn chỉnh (TikTok)' });
             })
-            .then(() => true, () => false);
+            .then((m) => { videoMsg = m; return true; }, () => false);
         } else {
-          await ctx.reply(`🎞️ Video 1 hoàn chỉnh nặng ${sizeMB.toFixed(1)}MB, vượt giới hạn 50MB của Telegram. File ở: ${files.video}`);
+          videoMsg = await ctx.reply(`🎞️ Video 1 hoàn chỉnh nặng ${sizeMB.toFixed(1)}MB, vượt giới hạn 50MB của Telegram. File ở: ${files.video}`);
         }
       }
 
@@ -631,14 +649,13 @@ async function deliverVideo(ctx, result, { account, imagePaths, product, videoDu
       }
       if (files.captionText) {
         // Gửi caption + hashtag trong 1 tin (hashtag gom lại ở cuối). Không dùng parse_mode để ký tự đặc biệt không lỗi.
-        const text = String(files.captionText);
-        const tags = [...new Set(text.match(/#[\p{L}\p{N}_]+/gu) || [])];
-        const caption = text.replace(/#[\p{L}\p{N}_]+/gu, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
-        const body = [caption, tags.join(' ')].filter(Boolean).join('\n\n');
-        if (body) await ctx.reply(body.slice(0, 4000));
+        const body = formatPostText(files.captionText);
+        if (body) await ctx.reply(body);
       } else if (result.success) {
         await ctx.reply('⚠️ Không lấy được caption & hashtag trên Flow, xem ảnh chụp màn hình kết quả.');
       }
+
+      if (result.success) await publishResult(files, { label: '🛍️ Review sản phẩm', photos: photosOf(imagePaths), messages: [videoMsg], text: files.captionText });
 
       // Gửi thông tin số lượng credit đã mất ở tài khoản đã chọn
       try {
@@ -1351,6 +1368,7 @@ async function runUpgrade(ctx, numbers) {
     // Với cấu trúc 15s, gửi đủ hai video mới nhất mà Flow vừa nâng cấp/tải xuống.
     const upgradedPaths = [...new Set((upResult.paths?.length ? upResult.paths : [upResult.path]).filter(Boolean))];
     const { items: sendItems, tiktokPath } = await buildUpscaledDeliverables(upgradedPaths, numbers, ctx);
+    const sentMsgs = [];
     for (const [index, item] of sendItems.entries()) {
       const prepared = await prepareTelegramVideo(item.path);
       const sizeMB = fs.statSync(prepared.path).size / 1024 / 1024;
@@ -1363,12 +1381,16 @@ async function runUpgrade(ctx, numbers) {
       };
 
       if (sizeMB <= 50) {
-        await ctx.replyWithVideo({ source: prepared.path }, meta)
-          .catch(() => ctx.replyWithDocument({ source: prepared.path }, { caption: meta.caption }));
+        sentMsgs.push(await ctx.replyWithVideo({ source: prepared.path }, meta)
+          .catch(() => ctx.replyWithDocument({ source: prepared.path }, { caption: meta.caption })));
       } else {
-        await ctx.reply(`🎞️ Video 1080p ${index + 1}/${sendItems.length} nặng ${sizeMB.toFixed(1)}MB, vượt 50MB. File ở: ${item.path}`);
+        sentMsgs.push(await ctx.reply(`🎞️ Video 1080p ${index + 1}/${sendItems.length} nặng ${sizeMB.toFixed(1)}MB, vượt 50MB. File ở: ${item.path}`));
       }
     }
+    // Video số 1 là video vừa tạo: bản 1080p thay bản thường đã gửi. Chọn video khác thì giữ cả hai.
+    await publishResult(pending.files, {
+      label: '🛍️ Review sản phẩm • 1080p', photos: photosOf(pending.imagePaths), messages: finalMessages(sendItems, sentMsgs, tiktokPath), text: pending.files.captionText, replace: numbers.includes(1)
+    });
 
     // Báo cáo số credit trừ thêm cho bước 1080p
     try {
@@ -2552,9 +2574,13 @@ mevabe.action('mb_create', (ctx) => mevabeAction(ctx, 'Đang tạo video...', as
     await s.ctx.replyWithDocument({ source: files.video }).catch(() => {});
     prepared = null;
   }
-  if (prepared) await sendMevabeVideo(s.ctx, prepared.path, `🎞️ Video Mẹ & Bé — ${optionsText(s.job)}`, prepared);
+  let videoMsg = null;
+  if (prepared) videoMsg = await sendMevabeVideo(s.ctx, prepared.path, `🎞️ Video Mẹ & Bé — ${optionsText(s.job)}`, prepared);
   else if (!files.video) await s.ctx.reply('⚠️ Flow báo xong nhưng bot không tải được video.');
   if (files.captionText) await s.ctx.reply(String(files.captionText).slice(0, 3500)).catch(() => {});
+  s.caption = files.captionText || '';
+  s.resultMsgIds = []; // video mới, không thay video đã tạo trước đó trong cùng phiên
+  await publishResult(s, { label: '🍼 Mẹ & Bé', photos: photosOf(s.job.imagePaths), messages: [videoMsg], text: s.caption });
 
   // Giữ Flow mở để có thể nâng cấp 1080p (giống flow Review); bấm Hoàn thành mới đóng.
   s.produced = true;
@@ -2645,8 +2671,10 @@ mevabe.action('mb_vgo', (ctx) => {
       ]));
       return;
     }
-    const { items } = await buildUpscaledDeliverables([...new Set(up.paths)], numbers, s.ctx);
-    for (const item of items) await sendMevabeVideo(s.ctx, item.path, item.caption);
+    const { items, tiktokPath } = await buildUpscaledDeliverables([...new Set(up.paths)], numbers, s.ctx);
+    const sentMsgs = [];
+    for (const item of items) sentMsgs.push(await sendMevabeVideo(s.ctx, item.path, item.caption));
+    await publishResult(s, { label: '🍼 Mẹ & Bé • 1080p', photos: photosOf(s.job.imagePaths), messages: finalMessages(items, sentMsgs, tiktokPath), text: s.caption, replace: numbers.includes(1) });
     await s.ctx.reply('✅ Đã gửi video 1080p. Xong video Mẹ & Bé, gửi ảnh mới để làm video tiếp.').catch(() => {});
     await endMevabeSession(s.ctx.chat.id);
   });
@@ -3028,9 +3056,13 @@ fashion.action('fs_create', (ctx) => fashionAction(ctx, 'Đang tạo video...', 
     await s.ctx.replyWithDocument({ source: files.video }).catch(() => {});
     prepared = null;
   }
-  if (prepared) await sendMevabeVideo(s.ctx, prepared.path, `🎞️ Video Thời trang nữ — ${fashionOptionsText(s.job)}`, prepared);
+  let videoMsg = null;
+  if (prepared) videoMsg = await sendMevabeVideo(s.ctx, prepared.path, `🎞️ Video Thời trang nữ — ${fashionOptionsText(s.job)}`, prepared);
   else if (!files.video) await s.ctx.reply('⚠️ Flow báo xong nhưng bot không tải được video.');
   if (files.captionText) await s.ctx.reply(String(files.captionText).slice(0, 3500)).catch(() => {});
+  s.caption = files.captionText || '';
+  s.resultMsgIds = []; // video mới, không thay video đã tạo trước đó trong cùng phiên
+  await publishResult(s, { label: '👗 Thời trang nữ', photos: photosOf(s.job.imagePaths), messages: [videoMsg], text: s.caption });
 
   s.produced = true;
   await s.ctx.reply(
@@ -3108,8 +3140,10 @@ fashion.action('fs_vgo', (ctx) => {
       ]));
       return;
     }
-    const { items } = await buildUpscaledDeliverables([...new Set(up.paths)], numbers, s.ctx);
-    for (const item of items) await sendMevabeVideo(s.ctx, item.path, item.caption);
+    const { items, tiktokPath } = await buildUpscaledDeliverables([...new Set(up.paths)], numbers, s.ctx);
+    const sentMsgs = [];
+    for (const item of items) sentMsgs.push(await sendMevabeVideo(s.ctx, item.path, item.caption));
+    await publishResult(s, { label: '👗 Thời trang nữ • 1080p', photos: photosOf(s.job.imagePaths), messages: finalMessages(items, sentMsgs, tiktokPath), text: s.caption, replace: numbers.includes(1) });
     await s.ctx.reply('✅ Đã gửi video 1080p. Xong video Thời trang, gửi ảnh mới để làm video tiếp.').catch(() => {});
     await endFashionSession(s.ctx.chat.id);
   });
@@ -3710,16 +3744,19 @@ solo.action('so_create', (ctx) => soloAction(ctx, 'Đang tạo video...', async 
 // Gửi 3 bản từ video 1080p Flow: gốc 1080p, chuẩn 1x, chuẩn SO_SPEEDx. Trả true nếu đã gửi.
 async function soloDeliver1080(s, inputPaths, numbers) {
   const paths = [...new Set(inputPaths)];
+  const finals = [];
   for (const [i, p] of paths.entries()) {
     const label = `Video số ${numbers[i] ?? i + 1}`;
     await s.ctx.reply(`✨ Đang hậu kỳ ${label}: bản chuẩn 1x và bản chuẩn ${SO_SPEED}x (chỉnh màu, làm nét)...`).catch(() => {});
     const std1 = await soloPost(s.ctx, p, { speed: 1 });
     const stdFast = SO_SPEED !== 1 ? await soloPost(s.ctx, p, { speed: SO_SPEED, warnNoAudio: false }) : null;
-    await sendMevabeVideo(s.ctx, p, `🎞️ ${label} — 1. BẢN GỐC 1080p`);
-    if (std1) await sendMevabeVideo(s.ctx, std1.out, `✨ ${label} — 2. BẢN CHUẨN 1x 1080p (${std1.duration.toFixed(1)}s, chỉnh màu + làm nét)`);
+    let finalMsg = await sendMevabeVideo(s.ctx, p, `🎞️ ${label} — 1. BẢN GỐC 1080p`);
+    if (std1) finalMsg = await sendMevabeVideo(s.ctx, std1.out, `✨ ${label} — 2. BẢN CHUẨN 1x 1080p (${std1.duration.toFixed(1)}s, chỉnh màu + làm nét)`);
     if (stdFast) await sendMevabeVideo(s.ctx, stdFast.out, `💃 ${label} — 3. BẢN CHUẨN ${SO_SPEED}x 1080p (${stdFast.duration.toFixed(1)}s, nhanh x${SO_SPEED}, chỉnh màu + làm nét)`);
     s.tiktokVideo = std1?.out || p; // TikTok đăng bản chuẩn 1x
+    finals.push(finalMsg);
   }
+  await publishResult(s, { label: '💃 Thời trang 1 người', photos: photosOf(s.job.imagePaths), messages: finals, text: s.caption });
   return true;
 }
 
@@ -3742,10 +3779,12 @@ async function soloDeliverNormalized(s, inputPaths, numbers, { note = '' } = {})
   const stdFast = SO_SPEED !== 1 ? await soloPost(s.ctx, norm.standard, { speed: SO_SPEED, warnNoAudio: false }) : null;
   const src = norm.sourceHeight ? `${norm.sourceHeight}p` : 'gốc';
   await sendMevabeVideo(s.ctx, norm.original, `🎞️ ${label} — 1. BẢN GỐC (${src}${norm.joined ? ', đã nối' : ''})`);
-  if (std1) await sendMevabeVideo(s.ctx, std1.out, `✨ ${label} — 2. BẢN CHUẨN 1x ${norm.width}x${norm.height} (${std1.duration.toFixed(1)}s, chuẩn hóa + chỉnh màu + làm nét)`);
-  else await sendMevabeVideo(s.ctx, norm.standard, `✨ ${label} — 2. BẢN CHUẨN HÓA ${norm.width}x${norm.height}`);
+  let finalMsg;
+  if (std1) finalMsg = await sendMevabeVideo(s.ctx, std1.out, `✨ ${label} — 2. BẢN CHUẨN 1x ${norm.width}x${norm.height} (${std1.duration.toFixed(1)}s, chuẩn hóa + chỉnh màu + làm nét)`);
+  else finalMsg = await sendMevabeVideo(s.ctx, norm.standard, `✨ ${label} — 2. BẢN CHUẨN HÓA ${norm.width}x${norm.height}`);
   if (stdFast) await sendMevabeVideo(s.ctx, stdFast.out, `💃 ${label} — 3. BẢN CHUẨN ${SO_SPEED}x ${norm.width}x${norm.height} (${stdFast.duration.toFixed(1)}s, nhanh x${SO_SPEED})`);
   s.tiktokVideo = std1?.out || norm.standard; // TikTok đăng bản chuẩn 1x
+  await publishResult(s, { label: '💃 Thời trang 1 người', photos: photosOf(s.job.imagePaths), messages: [finalMsg], text: s.caption });
   return true;
 }
 
@@ -4388,7 +4427,7 @@ async function shoeProduce(s) {
 }
 
 // Hậu kỳ + gửi video hoàn chỉnh kèm thông số. Trả true nếu đã gửi.
-async function shoeDeliver(ctx, flowFile, caption, { note = '', category = SHOE_DEFAULT_CATEGORY } = {}) {
+async function shoeDeliver(ctx, flowFile, caption, { note = '', category = SHOE_DEFAULT_CATEGORY, post = {} } = {}) {
   await ctx.reply(`${note ? `ℹ️ ${note}\n` : ''}✨ Đang hậu kỳ: che dấu ✦, nối sau intro, gắn ${SH_TITLE_DESC[category]} + logo (khoảng 30-60 giây)...`).catch(() => {});
   let r;
   try {
@@ -4399,8 +4438,10 @@ async function shoeDeliver(ctx, flowFile, caption, { note = '', category = SHOE_
     await sendMevabeVideo(ctx, flowFile, '🎞️ BẢN GỐC TỪ FLOW');
     return false;
   }
-  await sendMevabeVideo(ctx, r.out, `${SHOE_CATEGORIES[category]} VIDEO HOÀN CHỈNH\n${specsText(r)}`.slice(0, 1000));
-  shoeFinished.set(ctx.chat.id, { flowFile, caption, category });
+  const videoMsg = await sendMevabeVideo(ctx, r.out, `${SHOE_CATEGORIES[category]} VIDEO HOÀN CHỈNH\n${specsText(r)}`.slice(0, 1000));
+  // Làm lại chữ slogan: bản mới thay bản cũ trong group kết quả (cùng object post)
+  await publishResult(post, { label: SHOE_CATEGORIES[category], photos: photosOf(post.imagePaths), messages: [videoMsg], text: caption });
+  shoeFinished.set(ctx.chat.id, { flowFile, caption, category, post });
   console.log(`✅ [Giày và Áo quần] Video hoàn chỉnh: ${r.out}`);
   return true;
 }
@@ -4453,7 +4494,7 @@ shoe.action('sh_create', (ctx) => shoeAction(ctx, 'Đang tạo video...', async 
     }
     return s.ctx.reply(`⚠️ ${up.message || 'Không tải được video từ Flow'}. Vào tab Videos của project để tải tay.`).catch(() => {});
   }
-  const ok = await shoeDeliver(s.ctx, flowFile, caption, { note, category: s.job.category });
+  const ok = await shoeDeliver(s.ctx, flowFile, caption, { note, category: s.job.category, post: { imagePaths: s.job.imagePaths } });
   await s.ctx.reply(ok ? '✅ Xong! Muốn đổi kiểu chữ slogan khác thì bấm 🎲.' : 'Bạn muốn làm gì tiếp?', shoeFinishedKeyboard()).catch(() => {});
 }));
 
@@ -4465,7 +4506,7 @@ shoe.action('sh_retitle', async (ctx) => {
   await ctx.answerCbQuery('Đang làm lại chữ slogan...').catch(() => {});
   await ctx.editMessageReplyMarkup(undefined).catch(() => {});
   try {
-    await shoeDeliver(ctx, f.flowFile, f.caption, { category: f.category });
+    await shoeDeliver(ctx, f.flowFile, f.caption, { category: f.category, post: f.post });
   } finally {
     f.busy = false;
   }
