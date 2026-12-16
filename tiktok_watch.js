@@ -4,9 +4,8 @@ const path = require('path');
 const fs = require('fs');
 require('dotenv').config();
 
-// Mặc định xem ở tab "Đã follow" (Following)
-// Mặc định lướt trang chủ "Dành cho bạn". Muốn lướt trang khác (vd /following) thì đặt TIKTOK_FEED_URL trong .env
-const TIKTOK_FEED_URL = process.env.TIKTOK_FEED_URL || 'https://www.tiktok.com/';
+// Mặc định lướt trang "Dành cho bạn". Dùng thẳng /foryou vì TikTok có thể tự chuyển trang gốc "/" sang /explore. Muốn lướt trang khác (vd /following) thì đặt TIKTOK_FEED_URL trong .env
+const TIKTOK_FEED_URL = process.env.TIKTOK_FEED_URL || 'https://www.tiktok.com/foryou';
 const TIKTOK_URL_PREFIX = 'https://www.tiktok.com';
 
 // Cấu hình thời gian xem & tương tác
@@ -1135,6 +1134,15 @@ async function main() {
       console.log(`🌍 Đang truy cập: ${TIKTOK_FEED_URL}...`);
       await page.goto(TIKTOK_FEED_URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
       await page.waitForTimeout(4000);
+
+      // TikTok vẫn đẩy sang trang Khám phá (lưới video, không lướt được) -> mở lại feed 1 lần
+      const onExplore = () => /\/explore(?:[/?#]|$)/.test(page.url());
+      if (onExplore() && !/\/explore/.test(TIKTOK_FEED_URL)) {
+        console.log('↩️ TikTok chuyển sang trang Khám phá, đang mở lại trang Dành cho bạn...');
+        await page.goto('https://www.tiktok.com/foryou', { waitUntil: 'domcontentloaded', timeout: 60000 });
+        await page.waitForTimeout(4000);
+        if (onExplore()) console.log('⚠️ TikTok vẫn mở trang Khám phá thay vì Dành cho bạn.');
+      }
 
       const loggedIn = await isTikTokLoggedIn(context, page);
       if (loggedIn) {
