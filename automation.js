@@ -11,6 +11,10 @@ const USER_DATA_DIR = path.join(__dirname, 'user_data');
 const HEADLESS = process.env.HEADLESS === 'true';
 // Video Flow có thể cần lâu hơn 10 phút; vẫn cho phép ghi đè trong .env khi cần.
 const RENDER_TIMEOUT_MIN = Number(process.env.RENDER_TIMEOUT_MIN) || 20;
+// Thời gian tối đa đợi ảnh cảnh sau khi bấm SẢN XUẤT.
+const SCENE_TIMEOUT_MIN = Number(process.env.SCENE_TIMEOUT_MIN) || 4;
+// Thời gian tối đa đợi Flow nâng 1080p rồi trả file. Bình thường 35-75 giây, lúc Flow chậm có thể hơn 90 giây.
+const UPSCALE_TIMEOUT_SEC = Number(process.env.UPSCALE_TIMEOUT_SEC) || 240;
 // Khi test: KEEP_BROWSER_OPEN=true -> bot KHÔNG đóng Chrome (kể cả lúc lỗi / xong việc) để xem trực tiếp.
 // Chrome được giữ lại sẽ tự đóng khi tác vụ sau mở lại cùng hồ sơ (một hồ sơ chỉ mở được 1 Chrome).
 const KEEP_BROWSER_OPEN = process.env.KEEP_BROWSER_OPEN === 'true';
@@ -1475,7 +1479,7 @@ async function readSceneDialogues(page, count) {
   return out;
 }
 
-async function waitForSceneImages(page, beforeSources, baseline, screenshotsDir, { expected = 2, timeout = 8 * 60000 } = {}) {
+async function waitForSceneImages(page, beforeSources, baseline, screenshotsDir, { expected = 2, timeout = SCENE_TIMEOUT_MIN * 60000 } = {}) {
   const deadline = Date.now() + timeout;
   let lastCount = 0;
   let stableSince = Date.now();
@@ -1639,6 +1643,28 @@ function pickCard(cards, videoIndex, videoKeys) {
   return { card: cards[videoIndex] || null, by: 'index' };
 }
 
+// Ghi lại các thông báo nổi (toast) của Flow trong lúc đợi tải: chúng tự tắt sau vài giây nên ảnh chụp lúc
+// hết giờ không còn thấy lý do lỗi. Trả về hàm stop() -> danh sách thông báo đã thấy.
+function watchFlowNotices(page) {
+  const seen = [];
+  let stopped = false;
+  const loop = (async () => {
+    while (!stopped && !page.isClosed()) {
+      const texts = await page.evaluate(() => [...document.querySelectorAll(
+        'mat-snack-bar-container, [role="alert"], [role="status"], [aria-live="polite"], [aria-live="assertive"]'
+      )].map((el) => (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim()).filter(Boolean)).catch(() => []);
+      for (const text of texts) {
+        const short = text.slice(0, 200);
+        if (seen.includes(short)) continue;
+        seen.push(short);
+        console.error(`🔔 Flow báo: ${short}`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 700));
+    }
+  })();
+  return async () => { stopped = true; await loop; return seen; };
+}
+
 async function downloadOriginalVideoFromTab(page, outDir, { onProgress = () => {}, screenshotsDir, flowUrl, prefer1080p = true, videoIndex = 0, videoKeys, allKeys } = {}) {
   console.error(`🎬 Tải video số ${videoIndex + 1} từ tab Videos (ưu tiên 1080p Upscaled)...`);
   onProgress(`🎬 Đang chuyển qua tab Videos để tải video số ${videoIndex + 1}...`);
@@ -1732,21 +1758,32 @@ async function downloadOriginalVideoFromTab(page, outDir, { onProgress = () => {
   // 5. Bấm chọn và bắt file video tải xuống (dùng clickAndCaptureFile để bắt cả hook thẻ <a> blob lẫn Playwright download)
   onProgress(is1080p ? '⏳ Đang đợi Flow upscale 1080p và tải về máy...' : '⬇️ Đang tải video về máy...');
   const destNoExt = path.join(outDir, `video_${videoIndex + 1}_${is1080p ? '1080p' : 'original'}`);
-  const savedPath = await clickAndCaptureFile(
-    page,
-    page.mainFrame(),
-    targetOption,
-    destNoExt,
-    90000,
-    { expect: 'video' }
-  );
+  const waitMs = is1080p ? UPSCALE_TIMEOUT_SEC * 1000 : 90000;
+  const startedAt = Date.now();
+  const stopNotices = watchFlowNotices(page);
+  let savedPath;
+  let notices = [];
+  try {
+    savedPath = await clickAndCaptureFile(
+      page,
+      page.mainFrame(),
+      targetOption,
+      destNoExt,
+      waitMs,
+      { expect: 'video' }
+    );
+  } finally {
+    notices = await stopNotices();
+  }
+  console.error(`⏱️ Đợi file tải: ${Math.round((Date.now() - startedAt) / 1000)} giây`);
 
   if (savedPath && fs.existsSync(savedPath)) {
     console.error(`🎉 Đã tải video thành công (${is1080p ? '1080p Full HD' : 'Original size'}): ${savedPath}`);
     return { path: savedPath, is1080p };
   }
 
-  throw new Error('Đã bấm tải nhưng không nhận được file video');
+  throw new Error(`Đã bấm tải nhưng sau ${Math.round(waitMs / 1000)} giây không nhận được file video`
+    + (notices.length ? `. Flow báo: ${notices.slice(-2).join(' | ')}` : ''));
 }
 
 // Tải lần lượt các video đã chọn (indexes: 0-based theo số trên ảnh chọn video),
