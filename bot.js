@@ -4289,6 +4289,11 @@ function shoeScenesKeyboard() {
   ]);
 }
 
+// Flow 5: khung "KẾT QUẢ AI QUÉT ẢNH" chỉ chứa content + hashtag để đăng -> dùng nguyên văn.
+function shoeScanPostText(scan) {
+  return String(scan?.productInfo || '').trim();
+}
+
 async function sendShoeScan(ctx, result) {
   if (result.screenshotPath && fs.existsSync(result.screenshotPath)) {
     await ctx.replyWithPhoto({ source: result.screenshotPath }, { caption: '📸 Flow sau khi AI quét ảnh' }).catch(() => {});
@@ -4298,6 +4303,9 @@ async function sendShoeScan(ctx, result) {
     `🔎 AI QUÉT ẢNH XONG — 🏷️ ${result.productType || '(chưa rõ loại)'} • mô tả ${infoLen ? `${infoLen} ký tự` : 'trống'}` +
     (result.incomplete ? '\n⚠️ Flow có thể chưa quét xong hẳn, nên bấm "AI quét lại".' : '')
   ).catch(() => {});
+  // Gửi nguyên văn content + hashtag thành 1 tin riêng để copy đăng bài
+  const post = shoeScanPostText(result);
+  if (post) await ctx.reply(post.slice(0, 4096)).catch(() => {});
 }
 
 async function runShoeJob(item) {
@@ -4472,7 +4480,7 @@ shoe.action('sh_create', (ctx) => shoeAction(ctx, 'Đang tạo video...', async 
   }
   s.produced = true;
   const files = r.files || {};
-  const caption = soloCaptionText(files.captionText, r.scan);
+  const caption = shoeScanPostText(r.scan) || soloCaptionText(files.captionText, r.scan);
   await s.ctx.reply(caption).catch(() => {});
 
   await s.ctx.reply('⬆️ Đang lấy bản 1080p của video vừa tạo (khoảng 15-60 giây)...').catch(() => {});

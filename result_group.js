@@ -6,7 +6,7 @@
 function formatPostText(text) {
   const src = String(text || '');
   const tags = [...new Set(src.match(/#[\p{L}\p{N}_]+/gu) || [])];
-  const body = src.replace(/#[\p{L}\p{N}_]+/gu, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  const body = src.replace(/#[\p{L}\p{N}_]+/gu, '').replace(/[ \t]{2,}/g, ' ').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
   return [body, tags.join(' ')].filter(Boolean).join('\n\n').slice(0, 4000);
 }
 
