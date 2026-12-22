@@ -103,7 +103,22 @@ function listShoeAccounts() {
     .filter((acc) => acc.flowUrl);
 }
 
+// Bước tạo video Giày và Áo quần (trang project Flow, tạo từ ảnh khung đầu): tài khoản 1 dùng FLOW_VIDEO_URL,
+// tài khoản N dùng FLOW_VIDEO__N. Giá trị là link project (hoặc link tool trong project đó).
+function videoFlowUrlFor(id) {
+  const key = String(id) === '1' ? 'FLOW_VIDEO_URL' : `FLOW_VIDEO__${id}`;
+  return (process.env[key] || '').trim() || null;
+}
+
+// Có khai báo FLOW_VIDEO riêng là chủ ý dùng tài khoản đó để tạo video -> hiện cả khi nằm trong HIDDEN_GOOGLE_ACCOUNT_IDS
+function listVideoAccounts() {
+  return listGoogleAccounts({ includeHidden: true })
+    .map((acc) => ({ ...acc, flowUrl: videoFlowUrlFor(acc.id) }))
+    .filter((acc) => acc.flowUrl);
+}
+
 module.exports = {
+  videoFlowUrlFor, listVideoAccounts,
   listGoogleAccounts, getGoogleAccount, profileDir, flowUrlFor, mevabeFlowUrlFor, listMevabeAccounts,
   fashionFlowUrlFor, listFashionAccounts, soloFlowUrlFor, listSoloAccounts, shoeFlowUrlFor, listShoeAccounts,
   DEFAULT_FLOW_TOOL_URL, ACCOUNT_EXPIRY_DAYS

@@ -23,6 +23,9 @@ const TXT = {
   // Nút xác nhận trong hộp thoại hiện ra sau khi bấm Đăng/Lên lịch (vd "Tiếp tục đăng?", "Lên lịch bài đăng?")
   confirmSubmit: /^(Post now|Đăng ngay|Continue|Tiếp tục|Schedule|Lên lịch|Hẹn giờ|Xác nhận|Confirm|Đồng ý)$/i,
   dismiss: /^(Got it|Đã hiểu|Not now|Để sau|Bỏ qua|Skip|OK)$/i,
+  // Hộp thoại "Hủy bỏ bài đăng này?" (bấm nhầm nút Hủy bỏ) -> phải bấm "Tiếp tục chỉnh sửa" để giữ bài
+  discardDialog: /(Hủy bỏ bài đăng này|Discard (this )?post)/i,
+  keepEditing: /^(Tiếp tục chỉnh sửa|Continue editing|Keep editing)$/i,
   addLinkSection: /^(Thêm liên kết|Add link)$/i,
   addLinkBtn: /^(\+\s*)?(Thêm|Add)$/i,
   productType: /^(Sản phẩm|Products?)$/i,
@@ -60,6 +63,8 @@ async function dismissPopups(page) {
 // khung hẹn giờ -> bấm nhầm / chờ nút ẩn tới timeout. Vì vậy mỗi lần cần bấm đều dò lại:
 // chỉ nút đang hiện, không nằm trong khung hẹn giờ / hộp thoại, ưu tiên nút có data-e2e post/schedule,
 // lấy nút CUỐI CÙNG trong DOM (thanh nút ở cuối form).
+// data-e2e phải KHỚP TRỌN (post_button / post_video_button / schedule_button): nút Hủy bỏ có
+// data-e2e="discard_post_button" chứa "post_button", trước đây khớp một phần nên bị bấm nhầm.
 async function locateSubmitButton(page) {
   const found = await page.evaluate((src) => {
     const re = new RegExp(src, 'i');
@@ -74,9 +79,10 @@ async function locateSubmitButton(page) {
       if (!visible(el)) return false;
       if (el.closest('[data-e2e="schedule_container"], [role="dialog"], [aria-modal="true"]')) return false;
       const e2e = el.getAttribute('data-e2e') || '';
-      return /(post|schedule)_(video_)?button/i.test(e2e) || re.test(label(el));
+      if (/discard|cancel|draft/i.test(e2e)) return false;
+      return /^(post|schedule)_(video_)?button$/i.test(e2e) || re.test(label(el));
     });
-    const byE2e = list.filter((el) => /(post|schedule)_(video_)?button/i.test(el.getAttribute('data-e2e') || ''));
+    const byE2e = list.filter((el) => /^(post|schedule)_(video_)?button$/i.test(el.getAttribute('data-e2e') || ''));
     const el = (byE2e.length ? byE2e : list).pop();
     if (!el) return null;
     el.setAttribute('data-bot-submit', '1');
@@ -1033,7 +1039,8 @@ async function uploadToTikTok({ videoPath, thumbnailPath, caption = '', product 
   // Duyệt tay phải hiện cửa sổ để người dùng có thể bấm Đăng, dù cấu hình mặc định chạy ẩn.
   const headless = autoPost ? HEADLESS : false;
   console.error(`🚀 Mở Chrome TikTok (${headless ? 'chạy ẩn' : 'hiện cửa sổ'}, ${autoPost ? 'tự đăng' : 'chờ duyệt tay'})...`);
-  const { context, page } = await launchTikTok({ headless });
+  // Chờ duyệt tay -> cửa sổ phải hiện trên màn hình thật để bạn bấm đăng
+  const { context, page } = await launchTikTok({ headless, onScreen: !autoPost });
   let closedByUser = false;
   context.on('close', () => { closedByUser = true; });
 
@@ -1129,7 +1136,9 @@ async function uploadToTikTok({ videoPath, thumbnailPath, caption = '', product 
 
     // 5a. Chạy ẩn mà không đủ điều kiện tự đăng -> không có cửa sổ để duyệt tay, đóng luôn và báo qua log.
     // (Chế độ duyệt tay luôn mở cửa sổ ở trên, nên chỉ còn trường hợp lỗi bắt buộc.)
-    if (headless && (!autoPost || blockReason)) {
+    // Tự đăng mà chạy trên màn hình ảo (VIRTUAL_DISPLAY) thì cũng không có cửa sổ để bạn duyệt -> xử lý như chạy ẩn
+    const canReview = !headless && (!autoPost || !process.env.VIRTUAL_DISPLAY);
+    if (!canReview && (!autoPost || blockReason)) {
       const reason = blockReason || 'đang ở chế độ duyệt tay nên bot không bấm Đăng';
       // Không gửi onProgress: lý do đã nằm trong message trả về (tránh gửi trùng 2 tin)
       console.error(`⛔ ${reason}. Xem ảnh: ${filledShot}`);
@@ -1173,6 +1182,16 @@ async function uploadToTikTok({ videoPath, thumbnailPath, caption = '', product 
     let resubmitted = false;
     let lastLogTime = 0;
     while (Date.now() < postDeadline) {
+      // Lỡ mở hộp "Hủy bỏ bài đăng này?" -> giữ bài (Tiếp tục chỉnh sửa) rồi bấm Đăng/Lên lịch lại
+      const discardBox = page.locator('[role="dialog"], [aria-modal="true"]').filter({ visible: true }).filter({ hasText: TXT.discardDialog }).first();
+      if (await discardBox.isVisible().catch(() => false)) {
+        console.error('⚠️ Đang mở hộp "Hủy bỏ bài đăng này?" -> bấm "Tiếp tục chỉnh sửa" rồi bấm Đăng lại');
+        await discardBox.getByRole('button', { name: TXT.keepEditing }).first().click().catch(() => {});
+        await page.waitForTimeout(1000);
+        await clickSubmit(page, screenshotsDir, 20000).catch((e) => console.error(`   ${e.message.split('\n')[0]}`));
+        await page.waitForTimeout(2000);
+        continue;
+      }
       // Hộp thoại xác nhận sau khi bấm (với lịch hẹn, nút trong hộp thoại thường là "Lên lịch")
       const dialogBtn = page.locator('[role="dialog"], [aria-modal="true"]').filter({ visible: true })
         .getByRole('button', { name: TXT.confirmSubmit }).last();

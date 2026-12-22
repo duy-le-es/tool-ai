@@ -14,6 +14,7 @@ const { installCaptureHooks, waitAndCollectResults } = require('./results');
 const { trimProfileCache } = require('./profile_cache');
 const { helpers: h, snapshotVideosTab, downloadRecentVideosFromTab } = require('./automation');
 const { buildDancePrompt } = require('./dance_prompt');
+const { virtualDisplayLaunchOptions } = require('./virtual_display');
 require('dotenv').config();
 
 const HEADLESS = process.env.HEADLESS === 'true';
@@ -386,6 +387,7 @@ async function startSolo(imagePaths, { duration, lipSync = false, lyrics = [], r
   console.error(`🚀 [${V.name}] Mở Chrome hồ sơ ${userDataDir}`);
   trimProfileCache(userDataDir);
   const context = await chromium.launchPersistentContext(userDataDir, {
+    ...(await virtualDisplayLaunchOptions()), // Chrome có cửa sổ chạy trên màn hình ảo (VIRTUAL_DISPLAY)
     headless: HEADLESS,
     args: [
       '--no-sandbox', '--disable-setuid-sandbox', '--disable-blink-features=AutomationControlled',
@@ -454,6 +456,7 @@ function createSession({ page, close, flowUrl, scan: firstScan, promptMode = 'bo
   const buildDance = V.buildPrompt;
   let lastOutDir = null;
   let lastCardKeys = null;
+  let lastSceneSrcs = [];
   let scan = firstScan;
   const isClosed = () => page.isClosed();
   const guard = () => { if (page.isClosed()) throw h.flowPageClosedError(page); };
@@ -532,6 +535,7 @@ function createSession({ page, close, flowUrl, scan: firstScan, promptMode = 'bo
       console.error(`🎬 [${V.name}] Đang tạo ảnh cảnh...`);
       onProgress('🎬 Flow đang tạo ảnh cảnh...');
       const fresh = await h.waitForSceneImages(page, beforeSources, baseline, SCREENSHOTS_DIR, { expected: 1 });
+      lastSceneSrcs = fresh.map((item) => item.src).filter(Boolean);
       const imagePaths = await h.saveImageItems(fresh, path.join(__dirname, 'results', `${V.prefix}_scenes_${Date.now()}`));
       await page.waitForTimeout(1000);
       const filled = dance ? await fillPrompt(page, dance, { waitMs: 30000 }) : {};
@@ -542,6 +546,18 @@ function createSession({ page, close, flowUrl, scan: firstScan, promptMode = 'bo
       };
     } catch (error) {
       return { success: false, clicked, message: `Lỗi: ${h.cleanErrorMessage(error.message)}`, screenshotPath: await shot(page, 'scenes_error') };
+    }
+  }
+
+  // Tải ảnh cảnh vừa tạo ở chế độ 1K (Original size) từ trang project, trong tab riêng (applet giữ nguyên).
+  async function downloadSceneImage1K() {
+    try {
+      guard();
+      const outDir = path.join(__dirname, 'results', `${V.prefix}_scenes_1k_${Date.now()}`);
+      const file = await h.downloadNewestImage1K(page, outDir, { flowUrl, screenshotsDir: SCREENSHOTS_DIR, preferSrcs: lastSceneSrcs });
+      return { success: true, path: file };
+    } catch (error) {
+      return { success: false, message: `Lỗi tải ảnh 1K: ${h.cleanErrorMessage(error.message)}` };
     }
   }
 
@@ -595,7 +611,7 @@ function createSession({ page, close, flowUrl, scan: firstScan, promptMode = 'bo
     }
   }
 
-  return { rescan, reshuffle, setLyrics, setOptions, produceScenes, finalize, listVideos, downloadUpscaled, close, isClosed, flowUrl };
+  return { rescan, reshuffle, setLyrics, setOptions, produceScenes, downloadSceneImage1K, finalize, listVideos, downloadUpscaled, close, isClosed, flowUrl };
 }
 
 module.exports = { startSolo, SOLO_VARIANT, splitScanText, fixedModelImage, DURATIONS, DEFAULT_DURATION, RESOLUTIONS, PROMPT_MODES, SLOTS, SECONDS, __test: { findCard, findSlotControl, resetApplet, SLOTS, writePrompt, readPrompt } };

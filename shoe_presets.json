@@ -1,0 +1,419 @@
+{
+  "_ghi_chu": [
+    "Preset prompt Flow cho video giày, chép chuyển động từ video mẫu.",
+    "prompt: bản đầy đủ đã chạy thử trên Flow và đạt (result2.mp4); dán thẳng vào Flow cùng ảnh khung đầu.",
+    "steps: cùng nội dung prompt tách theo mốc giây, để code ghép lại hoặc co giãn theo thời lượng.",
+    "Trái/phải là trong khung hình. Chân trước luôn đứng yên, mọi bước chân do chân sau làm.",
+    "Ảnh khung đầu nên chụp góc thấp ngang ống chân, chỉ thấy chân từ giữa đùi xuống.",
+    "giay_bup_be: ảnh khung đầu mẫu có logo thương hiệu in trong lót giày; khi dùng thật hãy chụp ảnh giày của mình theo cùng góc (nhìn từ trên xuống, tay cầm 1 chiếc cạnh chân).",
+    "tested: tên video thử trên Flow đã đạt; null = chưa chạy thử.",
+    "order: thứ tự ghép các phần thành prompt; preset không có order thì ghép camera, subject, style, rule, steps, keep, look, negative, audio.",
+    "giay_the_thao_vay: ảnh tham chiếu là khung giây 0,5 của video Pinterest (giây 0 khung còn trống) đã sửa quần ống rộng thành váy midi trắng; ảnh sửa mất tấm ốp gỗ nên prompt chỉ tả tường trơn. Hướng đứng trong prompt phải khớp hướng mũi giày trong ảnh (ở đây là TRÁI), lệch hướng thì Flow xoay người giữa video. Ký hiệu ✦ ở góc dưới phải là dấu Flow tự gắn, prompt không xóa được.",
+    "giay_the_thao_vay (bản thử): ~5,9–6,2s hai chân chồng nhau hơi nhòe; cuối video còn một chân ở mép trái, nên cắt ở ~7,25s nếu cần kết gọn.",
+    "Bot (group Giày, applet Ghép Sản Phẩm): button = nút chọn loại; modelImage = ảnh mẫu ô 01; swapNote = ghi chú ghép sản phẩm điền vào applet; generic = phần prompt thay thế khi tạo video (tả giày chung chung vì giày đã được thay bằng sản phẩm của khách). prompt/steps/subject/keep gốc là bản đã chạy thử với giày mẫu, giữ để đối chiếu.",
+    "intro: dòng mở đầu riêng (vd \"8s ... two shots joined by one quick dip to black ...\"), không có thì là \"one continuous take\". steps[].label: tên cảnh in trước mốc giờ (vd \"Shot 1\").",
+    "giay_the_thao_xach: chế độ Khung hình đầu chỉ giữ đúng giày ở cảnh 1, cảnh 2 Flow vẽ lại giày theo chữ -> rule chặn kiểu giày sai. Bản 5 cảnh (giaythethao4) bị đổi mẫu giày từ cảnh 2, 2 cảnh là giới hạn an toàn. Ảnh mẫu chỉ 576x1024 (khung video Pinterest, đã xóa chữ + logo SOVELLA).",
+    "quickOnly + quickShots (giay_0_credit): applet ghép giày vào ảnh mẫu như các loại khác, nhưng video do bot tự dựng (quick_video.py lia/zoom 4 cảnh, 0 credit) thay vì Flow; z = độ phóng [đầu, cuối], c = tâm khung [[x,y] đầu, [x,y] cuối] theo tỉ lệ 0..1 của ảnh mẫu."
+  ],
+  "giay_cao_got": {
+    "label": "Giày cao gót – cận chân",
+    "button": "👠 Giày cao gót",
+    "modelImage": "image/giay_cao_got.jpg",
+    "swapNote": "Thay cả 2 chiếc giày ở 2 bàn chân bằng đúng đôi giày trong ảnh sản phẩm (2 chiếc giống nhau), giữ nguyên dáng chân, góc máy, sàn gỗ và mép gương.",
+    "generic": {
+      "subject": "A woman with slim bare legs stands showing off her high heels. She wears the high heels exactly as in the starting image on both feet: her front foot is on the left of the frame, her back foot on the right of the frame.",
+      "steps": [
+        {
+          "from": 0,
+          "to": 1.5,
+          "move": "she slowly turns the front foot a little at the ankle so its toe swings from pointing sideways toward the camera, the shoe catching the light; the back foot slides slightly backward"
+        },
+        {
+          "from": 1.5,
+          "to": 3.5,
+          "move": "she clearly lifts the heel of the back foot high off the floor, the heel of the back shoe visibly in the air, balancing on its toe with the tip touching the floor; the front foot stays still"
+        },
+        {
+          "from": 3.5,
+          "to": 6,
+          "move": "she slowly sets the back heel down and slides the back foot a small step to the right, away from the front foot, then both feet stay still"
+        },
+        {
+          "from": 6,
+          "to": 8,
+          "move": "she slowly draws the back foot in behind the front foot again and lifts its heel, standing on its toe like before, while the front foot stays planted"
+        }
+      ],
+      "keep": "Keep the shoes exactly as in the starting image: same shape, color, material, straps, heel height and decorations, unchanged in every frame, no extra or missing straps. Keep the legs, skin tone, floor and the mirror edge at the bottom unchanged."
+    },
+    "source": "https://www.pinterest.com/pin/906138387551250776/",
+    "startImage": "anh-web/pinterest_906138387551250776_frame1.jpg",
+    "tested": "result2.mp4",
+    "seconds": 8,
+    "aspect": "9:16",
+    "camera": "Locked-off camera on a tripod at shin height, completely static framing for the whole video: no zoom, no pan, no dolly, no tilt, the frame never moves. Framing shows only the legs from mid-thigh down to the feet, exactly as in the starting image, no upper body or face in frame. Warm wooden floor, dark softly blurred background, soft indoor light.",
+    "subject": "A woman with slim bare legs stands showing off her shoes. Her front foot (left in frame) wears a black satin pointed-toe mule with one thin strap and crystal butterflies on the toe. Her back foot (right in frame) wears a black satin pointed-toe slingback with a small crystal butterfly on the toe.",
+    "style": "All movements are small, slow and smooth, like casually showing off new heels, not dancing. No sudden or fast movements.",
+    "rule": "The front foot stays planted flat on the floor with its heel down for the entire video; it only turns a little at the ankle. All other movement is done by the back foot.",
+    "steps": [
+      {
+        "from": 0,
+        "to": 1.5,
+        "move": "she slowly turns the front foot a little at the ankle so its toe swings from pointing sideways toward the camera, the crystal butterflies catching the light; the back foot slides slightly backward"
+      },
+      {
+        "from": 1.5,
+        "to": 3.5,
+        "move": "she clearly lifts the heel of the back foot high off the floor, the slingback heel visibly in the air, balancing on its pointed toe with the tip touching the floor; the front foot stays still"
+      },
+      {
+        "from": 3.5,
+        "to": 6,
+        "move": "she slowly sets the back heel down and slides the back foot a small step to the right, away from the front foot, then both feet stay still, the crystals sparkling"
+      },
+      {
+        "from": 6,
+        "to": 8,
+        "move": "she slowly draws the back foot in behind the front foot again and lifts its heel, standing on its toe like before, while the front foot stays planted"
+      }
+    ],
+    "keep": "Keep both shoes exactly as in the starting image: same shapes, colors, straps, heel heights and crystal decorations, unchanged in every frame, no extra or missing straps. Keep the legs, skin tone, floor and the mirror edge at the bottom unchanged.",
+    "look": "Photorealistic iPhone look, sharp focus on the shoes, realistic feet and ankles, natural proportions.",
+    "negative": "No cuts, no camera movement, no text, no subtitles, no watermark, no logo.",
+    "audio": "Audio: soft, trendy, chill background music, no vocals, no speech.",
+    "prompt": "8s vertical 9:16 video, one continuous take, starting from the starting image.\nLocked-off camera on a tripod at shin height, completely static framing for the whole video: no zoom, no pan, no dolly, no tilt, the frame never moves. Framing shows only the legs from mid-thigh down to the feet, exactly as in the starting image, no upper body or face in frame. Warm wooden floor, dark softly blurred background, soft indoor light.\nA woman with slim bare legs stands showing off her shoes. Her front foot (left in frame) wears a black satin pointed-toe mule with one thin strap and crystal butterflies on the toe. Her back foot (right in frame) wears a black satin pointed-toe slingback with a small crystal butterfly on the toe.\nAll movements are small, slow and smooth, like casually showing off new heels, not dancing. No sudden or fast movements.\nThe front foot stays planted flat on the floor with its heel down for the entire video; it only turns a little at the ankle. All other movement is done by the back foot.\n0–1.5s: she slowly turns the front foot a little at the ankle so its toe swings from pointing sideways toward the camera, the crystal butterflies catching the light; the back foot slides slightly backward.\n1.5–3.5s: she clearly lifts the heel of the back foot high off the floor, the slingback heel visibly in the air, balancing on its pointed toe with the tip touching the floor; the front foot stays still.\n3.5–6s: she slowly sets the back heel down and slides the back foot a small step to the right, away from the front foot, then both feet stay still, the crystals sparkling.\n6–8s: she slowly draws the back foot in behind the front foot again and lifts its heel, standing on its toe like before, while the front foot stays planted.\nKeep both shoes exactly as in the starting image: same shapes, colors, straps, heel heights and crystal decorations, unchanged in every frame, no extra or missing straps. Keep the legs, skin tone, floor and the mirror edge at the bottom unchanged.\nPhotorealistic iPhone look, sharp focus on the shoes, realistic feet and ankles, natural proportions.\nNo cuts, no camera movement, no text, no subtitles, no watermark, no logo.\nAudio: soft, trendy, chill background music, no vocals, no speech."
+  },
+  "giay_bup_be": {
+    "label": "Giày búp bê – cầm khoe từ trên xuống",
+    "button": "🥿 Giày búp bê",
+    "modelImage": "image/giay_bup_be.jpg",
+    "swapNote": "Thay chiếc giày đang mang ở chân trái và chiếc giày đang cầm ở tay phải bằng đúng giày trong ảnh sản phẩm, giữ nguyên tay, chân, quần áo, thảm và ánh nắng; không để chữ hay logo trong lót giày.",
+    "generic": {
+      "subject": "Her left foot (left in frame) wears a flat shoe exactly as in the starting image. Her right hand holds the matching other shoe next to that foot to show it off.",
+      "rule": "The worn foot stays still on the rug for the entire video. Only the hand holding the shoe moves. The held shoe always keeps its shape, details and heel height.",
+      "steps": [
+        {
+          "from": 0,
+          "to": 2,
+          "move": "she gently tilts the held shoe left and right, showing its side and heel, the toe facing the camera, the shoe catching the sunlight"
+        },
+        {
+          "from": 2,
+          "to": 4,
+          "move": "she slowly lowers the shoe a little closer to the rug, keeping the toe facing the camera the whole time; she only tilts it slightly so the insole shows, never turning the shoe fully sideways"
+        },
+        {
+          "from": 4,
+          "to": 6,
+          "move": "she lifts the shoe up toward the camera and tilts its toe forward; the camera slowly moves a little closer, the material catching the light"
+        },
+        {
+          "from": 6,
+          "to": 8,
+          "move": "she holds the shoe still beside her foot, tilted open to show the insole; the camera slowly moves in closer for a close-up of the shoe"
+        }
+      ],
+      "keep": "Keep both shoes exactly as in the starting image: same color, material, shape, details and heel height, unchanged in every frame. Keep the hand natural with five fingers, the clothes, rug and lighting unchanged."
+    },
+    "source": "https://www.pinterest.com/pin/906138387551250825/",
+    "startImage": "anh-web/pinterest_906138387551250825_frame1.jpg",
+    "tested": "giaybupbe2.mp4",
+    "seconds": 8,
+    "aspect": "9:16",
+    "camera": "First-person top-down view looking down at her own feet while sitting, handheld camera with only a slight natural sway. Cream fluffy rug, cream trousers, white knit sweater sleeve, warm sunlight coming from the side casting soft window shadows.",
+    "subject": "Her left foot (left in frame) wears a glossy burgundy-brown patent leather ballet flat with a square toe, a small fabric bow with gold metal tips and a low block heel. Her right hand holds the matching other shoe next to that foot to show it off.",
+    "style": "All movements are slow, smooth and gentle, like showing new shoes to a friend. No sudden or fast movements.",
+    "rule": "The worn foot stays still on the rug for the entire video. Only the hand holding the shoe moves. The bow on the held shoe always stays visible and keeps its shape; the low block heel stays the same height.",
+    "steps": [
+      {
+        "from": 0,
+        "to": 2,
+        "move": "she gently tilts the held shoe left and right, showing its side and low block heel, the bow facing the camera, the patent leather shining in the sunlight"
+      },
+      {
+        "from": 2,
+        "to": 4,
+        "move": "she slowly lowers the shoe a little closer to the rug, keeping the bow facing the camera the whole time; she only tilts it slightly so the beige insole shows, never turning the shoe fully sideways"
+      },
+      {
+        "from": 4,
+        "to": 6,
+        "move": "she lifts the shoe up toward the camera and tilts its toe forward; the camera slowly moves a little closer, the glossy leather reflecting the light"
+      },
+      {
+        "from": 6,
+        "to": 8,
+        "move": "she holds the shoe still beside her foot, tilted open to show the soft quilted insole; the camera slowly moves in closer for a close-up of the insole and bow"
+      }
+    ],
+    "keep": "Keep both shoes exactly as in the starting image: same color, glossy patent finish, square toe, bow with gold tips and heel height, unchanged in every frame. Keep the hand natural with five fingers, the clothes, rug and lighting unchanged.",
+    "look": "Photorealistic iPhone look, sharp focus on the shoes.",
+    "negative": "No cuts, no added text, no subtitles, no watermark.",
+    "audio": "Audio: soft, trendy, chill background music, no vocals, no speech.",
+    "prompt": "8s vertical 9:16 video, one continuous take, starting from the starting image.\nFirst-person top-down view looking down at her own feet while sitting, handheld camera with only a slight natural sway. Cream fluffy rug, cream trousers, white knit sweater sleeve, warm sunlight coming from the side casting soft window shadows.\nHer left foot (left in frame) wears a glossy burgundy-brown patent leather ballet flat with a square toe, a small fabric bow with gold metal tips and a low block heel. Her right hand holds the matching other shoe next to that foot to show it off.\nAll movements are slow, smooth and gentle, like showing new shoes to a friend. No sudden or fast movements.\nThe worn foot stays still on the rug for the entire video. Only the hand holding the shoe moves. The bow on the held shoe always stays visible and keeps its shape; the low block heel stays the same height.\n0–2s: she gently tilts the held shoe left and right, showing its side and low block heel, the bow facing the camera, the patent leather shining in the sunlight.\n2–4s: she slowly lowers the shoe a little closer to the rug, keeping the bow facing the camera the whole time; she only tilts it slightly so the beige insole shows, never turning the shoe fully sideways.\n4–6s: she lifts the shoe up toward the camera and tilts its toe forward; the camera slowly moves a little closer, the glossy leather reflecting the light.\n6–8s: she holds the shoe still beside her foot, tilted open to show the soft quilted insole; the camera slowly moves in closer for a close-up of the insole and bow.\nKeep both shoes exactly as in the starting image: same color, glossy patent finish, square toe, bow with gold tips and heel height, unchanged in every frame. Keep the hand natural with five fingers, the clothes, rug and lighting unchanged.\nPhotorealistic iPhone look, sharp focus on the shoes.\nNo cuts, no added text, no subtitles, no watermark.\nAudio: soft, trendy, chill background music, no vocals, no speech."
+  },
+  "giay_the_thao_vay": {
+    "label": "Giày thể thao – váy midi trắng, studio, xoay người khoe giày",
+    "button": "👟 Giày thể thao",
+    "modelImage": "image/giay_the_thao_vay.png",
+    "swapNote": "Thay giày ở chân bằng đúng đôi giày trong ảnh sản phẩm, giữ nguyên váy, dáng chân, tường, sàn gỗ và ánh sáng.",
+    "generic": {
+      "subject": "A woman in a long ivory-white flowy A-line midi skirt of soft crinkled cotton, hem at mid-calf, wears sneakers exactly as in the starting image.",
+      "keep": "Keep the sneakers exactly as in the starting image: same color, material, pattern, laces, sole shape and details, unchanged in every frame. Keep the skirt, wall, floor and lighting unchanged."
+    },
+    "source": "https://www.pinterest.com/pin/185914290863526332/",
+    "startImage": "anh-web/Váy midi trắng và giày sneaker kem азин.png",
+    "tested": "thethao3.mp4",
+    "seconds": 8,
+    "aspect": "9:16",
+    "order": [
+      "camera",
+      "subject",
+      "rule",
+      "props",
+      "style",
+      "steps",
+      "keep",
+      "look",
+      "negative",
+      "audio"
+    ],
+    "camera": "Static camera on the floor at ankle height, completely still for the whole video: no zoom, no pan, no tilt. Framing shows the skirt from the hips down to the feet, exactly as in the starting image. Bright clean studio: plain beige wall with a wooden baseboard, light wooden floor, soft warm daylight.",
+    "subject": "A woman in a long ivory-white flowy A-line midi skirt of soft crinkled cotton, hem at mid-calf, wears cream perforated leather sneakers with a beige toe cap, a light pink heel tab, white laces and a thin rose-gold stripe along a thick white sole.",
+    "rule": "She faces LEFT: the toes of her sneakers point to the left side of the frame, exactly as in the starting image, and she keeps facing left whenever she is in side profile.",
+    "props": "She holds a bouquet of pink lilies in her hand at her side; the bouquet hangs down right in front of her skirt, close to her leg, her hand just above the top of the frame. The bouquet is always attached to her hand and moves with her body, never floating in the air.",
+    "style": "All movements are calm, slow and elegant, like a fashion ad. No fast movements. The skirt flows and swings softly with every turn and step.",
+    "steps": [
+      {
+        "from": 0,
+        "to": 2,
+        "move": "she finishes her step, bringing her other foot in beside the first, and stands still in side profile facing left; the bouquet gently swings down in front of her skirt"
+      },
+      {
+        "from": 2,
+        "to": 3.5,
+        "move": "she slowly turns on the spot to face the camera, stepping one foot and then the other, the skirt swirling gently as she turns"
+      },
+      {
+        "from": 3.5,
+        "to": 5,
+        "move": "she stands still facing the camera, feet side by side, showing the toes and laces of both sneakers, the bouquet hanging beside her skirt"
+      },
+      {
+        "from": 5,
+        "to": 6,
+        "move": "she slowly turns back into side profile facing left, the same direction as at the start, the skirt swirling gently as she turns"
+      },
+      {
+        "from": 6,
+        "to": 8,
+        "move": "she walks with relaxed steps toward the left and fully leaves the frame on the left side, both feet out of frame by the end, leaving only the empty wall and floor"
+      }
+    ],
+    "keep": "Keep the sneakers exactly as in the starting image: same color, perforated pattern, laces, sole thickness, rose-gold stripe and pink heel tab, unchanged in every frame. Keep the skirt, wall, floor and lighting unchanged.",
+    "look": "Photorealistic commercial look, sharp focus on the sneakers, realistic feet and natural walking, always two legs and two feet.",
+    "negative": "No cuts, no text, no subtitles, no watermark, no logo.",
+    "audio": "Audio: light, fresh, upbeat spring background music, no vocals, no speech.",
+    "prompt": "8s vertical 9:16 video, one continuous take, starting from the starting image.\nStatic camera on the floor at ankle height, completely still for the whole video: no zoom, no pan, no tilt. Framing shows the skirt from the hips down to the feet, exactly as in the starting image. Bright clean studio: plain beige wall with a wooden baseboard, light wooden floor, soft warm daylight.\nA woman in a long ivory-white flowy A-line midi skirt of soft crinkled cotton, hem at mid-calf, wears cream perforated leather sneakers with a beige toe cap, a light pink heel tab, white laces and a thin rose-gold stripe along a thick white sole.\nShe faces LEFT: the toes of her sneakers point to the left side of the frame, exactly as in the starting image, and she keeps facing left whenever she is in side profile.\nShe holds a bouquet of pink lilies in her hand at her side; the bouquet hangs down right in front of her skirt, close to her leg, her hand just above the top of the frame. The bouquet is always attached to her hand and moves with her body, never floating in the air.\nAll movements are calm, slow and elegant, like a fashion ad. No fast movements. The skirt flows and swings softly with every turn and step.\n0–2s: she finishes her step, bringing her other foot in beside the first, and stands still in side profile facing left; the bouquet gently swings down in front of her skirt.\n2–3.5s: she slowly turns on the spot to face the camera, stepping one foot and then the other, the skirt swirling gently as she turns.\n3.5–5s: she stands still facing the camera, feet side by side, showing the toes and laces of both sneakers, the bouquet hanging beside her skirt.\n5–6s: she slowly turns back into side profile facing left, the same direction as at the start, the skirt swirling gently as she turns.\n6–8s: she walks with relaxed steps toward the left and fully leaves the frame on the left side, both feet out of frame by the end, leaving only the empty wall and floor.\nKeep the sneakers exactly as in the starting image: same color, perforated pattern, laces, sole thickness, rose-gold stripe and pink heel tab, unchanged in every frame. Keep the skirt, wall, floor and lighting unchanged.\nPhotorealistic commercial look, sharp focus on the sneakers, realistic feet and natural walking, always two legs and two feet.\nNo cuts, no text, no subtitles, no watermark, no logo.\nAudio: light, fresh, upbeat spring background music, no vocals, no speech."
+  },
+  "giay_the_thao_xach": {
+    "label": "Giày thể thao – xách đôi giày rồi đứng mang giày, phông xám, 2 cảnh",
+    "button": "👟 Giày thể thao (xách)",
+    "modelImage": "image/giay_the_thao_xach.jpg",
+    "swapNote": "Thay đôi giày đang cầm bằng đúng đôi giày trong ảnh sản phẩm (đủ 2 chiếc, cầm ở quai gót), giữ nguyên bàn tay, đồng hồ, phông xám và ánh sáng.",
+    "generic": {
+      "subject": "The sneakers, exactly as in the starting image: same shape, colors, materials, panels, laces, tongue and sole.",
+      "rule": "In the second shot they must be the very same pair as in the first shot: same shape, same colors, same panels, same sole thickness and color. Do not redesign them: no thicker or ribbed sole, no extra overlays, no new details.",
+      "steps": [
+        {
+          "label": "Shot 1",
+          "from": 0,
+          "to": 4,
+          "move": "exactly as the starting image. Her hand with a thin brown leather strap watch holds the pair of sneakers by the heel tabs in front of the grey backdrop; the shoes swing gently, then she slowly turns them to show the side of the shoes and the sole, then back to the front. Quick dip to black"
+        },
+        {
+          "label": "Shot 2",
+          "from": 4,
+          "to": 8,
+          "move": "the same sneakers worn on her feet, she stands on the grey floor in loose white wide-leg trousers with the hems rolled up above the ankle; the camera is in front at shin height, framing from the knees down, completely still. She shifts her weight, turns one foot outward to show the side panels and the sole, then sets it back beside the other and lightly taps her toe"
+        }
+      ]
+    },
+    "source": "https://www.pinterest.com/pin/906138387551269079/",
+    "startImage": "anh-web/pinterest_906138387551269079_frame1s_khongchu.jpg",
+    "tested": "giaythethao5.mp4",
+    "seconds": 8,
+    "aspect": "9:16",
+    "intro": "8s vertical 9:16 video with two shots joined by one quick dip to black, starting from the starting image.",
+    "order": [
+      "camera",
+      "subject",
+      "rule",
+      "style",
+      "steps",
+      "look",
+      "negative",
+      "audio"
+    ],
+    "camera": "Setting for both shots: plain light grey studio backdrop and light grey floor, soft even daylight, clean minimal look.",
+    "subject": "The sneakers, exactly as in the starting image: low-top casual sneakers with a rounded toe, moss green suede overlays and large smooth cream leather panels that curve along the sides and around the toe, dark green laces, a plain cream padded tongue and cream lining, a thin flat light gum-brown rubber sole.",
+    "rule": "In the second shot they must be the very same pair: same rounded shape, same curved cream panels, same thin flat gum sole. Not a basketball or chunky retro sneaker: no thick cupsole, no ribbed or stitched sole edge, no extra overlays.",
+    "style": "All movements are calm and natural, like a casual product video filmed on a phone.",
+    "steps": [
+      {
+        "label": "Shot 1",
+        "from": 0,
+        "to": 4,
+        "move": "exactly as the starting image. Her hand with a thin brown leather strap watch holds the pair of sneakers by the heel tabs in front of the grey backdrop; the shoes swing gently, then she slowly turns them to show the side of the shoes and the gum sole, then back to the front. Quick dip to black"
+      },
+      {
+        "label": "Shot 2",
+        "from": 4,
+        "to": 8,
+        "move": "the same sneakers worn on her feet, she stands on the grey floor in loose white wide-leg trousers with the hems rolled up above the ankle; the camera is in front at shin height, framing from the knees down, completely still. She shifts her weight, turns one foot outward to show the side panels and the gum sole, then sets it back beside the other and lightly taps her toe"
+      }
+    ],
+    "look": "Photorealistic, sharp focus on the sneakers, realistic hand, legs and feet, always two feet with one sneaker on each.",
+    "negative": "No text, no letters, no logo on the tongue or anywhere, no subtitles, no watermark.",
+    "audio": "Audio: upbeat, trendy background music, no vocals, no speech.",
+    "prompt": "8s vertical 9:16 video with two shots joined by one quick dip to black, starting from the starting image.\nSetting for both shots: plain light grey studio backdrop and light grey floor, soft even daylight, clean minimal look.\nThe sneakers, exactly as in the starting image: low-top casual sneakers with a rounded toe, moss green suede overlays and large smooth cream leather panels that curve along the sides and around the toe, dark green laces, a plain cream padded tongue and cream lining, a thin flat light gum-brown rubber sole.\nIn the second shot they must be the very same pair: same rounded shape, same curved cream panels, same thin flat gum sole. Not a basketball or chunky retro sneaker: no thick cupsole, no ribbed or stitched sole edge, no extra overlays.\nAll movements are calm and natural, like a casual product video filmed on a phone.\nShot 1, 0–4s: exactly as the starting image. Her hand with a thin brown leather strap watch holds the pair of sneakers by the heel tabs in front of the grey backdrop; the shoes swing gently, then she slowly turns them to show the side of the shoes and the gum sole, then back to the front. Quick dip to black.\nShot 2, 4–8s: the same sneakers worn on her feet, she stands on the grey floor in loose white wide-leg trousers with the hems rolled up above the ankle; the camera is in front at shin height, framing from the knees down, completely still. She shifts her weight, turns one foot outward to show the side panels and the gum sole, then sets it back beside the other and lightly taps her toe.\nPhotorealistic, sharp focus on the sneakers, realistic hand, legs and feet, always two feet with one sneaker on each.\nNo text, no letters, no logo on the tongue or anywhere, no subtitles, no watermark.\nAudio: upbeat, trendy background music, no vocals, no speech."
+  },
+  "giay_0_credit": {
+    "label": "Video 0 credit – giày đặt trên sàn gỗ sáng, tường kem, nắng xiên; bot tự lia/zoom 4 cảnh từ ảnh đã ghép (không dùng Flow tạo video)",
+    "button": "🎞️ Video 0 credit",
+    "modelImage": "image/0_credit.jpg",
+    "swapNote": "Thay đôi giày đặt trên sàn bằng đúng đôi giày trong ảnh sản phẩm (đủ 2 chiếc, cùng góc nhìn chéo từ trên xuống, cùng vị trí và kích thước), giữ nguyên sàn gỗ, tường kem, nắng xiên và bóng đổ dưới đế; không chữ, không logo.",
+    "seconds": 16,
+    "quickOnly": true,
+    "quickShots": [
+      {
+        "z": [
+          1.0,
+          1.1
+        ],
+        "c": [
+          [
+            0.5,
+            0.5
+          ],
+          [
+            0.52,
+            0.53
+          ]
+        ]
+      },
+      {
+        "z": [
+          2.0,
+          2.25
+        ],
+        "c": [
+          [
+            0.33,
+            0.64
+          ],
+          [
+            0.45,
+            0.56
+          ]
+        ]
+      },
+      {
+        "z": [
+          2.3,
+          2.45
+        ],
+        "c": [
+          [
+            0.6,
+            0.6
+          ],
+          [
+            0.72,
+            0.55
+          ]
+        ]
+      },
+      {
+        "z": [
+          2.2,
+          2.3
+        ],
+        "c": [
+          [
+            0.88,
+            0.46
+          ],
+          [
+            0.78,
+            0.36
+          ]
+        ]
+      },
+      {
+        "z": [
+          2.2,
+          2.4
+        ],
+        "c": [
+          [
+            0.5,
+            0.42
+          ],
+          [
+            0.6,
+            0.4
+          ]
+        ]
+      },
+      {
+        "z": [
+          2.0,
+          2.1
+        ],
+        "c": [
+          [
+            0.4,
+            0.72
+          ],
+          [
+            0.75,
+            0.68
+          ]
+        ]
+      },
+      {
+        "z": [
+          1.5,
+          1.35
+        ],
+        "c": [
+          [
+            0.6,
+            0.45
+          ],
+          [
+            0.5,
+            0.5
+          ]
+        ]
+      },
+      {
+        "z": [
+          1.8,
+          1.0
+        ],
+        "c": [
+          [
+            0.82,
+            0.42
+          ],
+          [
+            0.5,
+            0.5
+          ]
+        ]
+      }
+    ]
+  }
+}

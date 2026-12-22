@@ -47,8 +47,34 @@ function buildShoePrompt({ seconds = 6, productType = '', music = true } = {}) {
   return { prompt, seconds: key, moves: steps.map(([, , id]) => ({ id })), lyrics: [], music };
 }
 
-module.exports = { buildShoePrompt, TIMELINES };
+// Prompt video theo preset trong shoe_presets.json (giay_cao_got | giay_bup_be | giay_the_thao_vay).
+// Dùng phần "generic" (tả giày chung chung) đè lên bản đã chạy thử, vì ảnh khung đầu đã được thay giày của khách.
+// Thứ tự ghép: preset.order, không có thì camera, subject, style, rule, steps, keep, look, negative, audio.
+const SHOE_PRESETS = require('./shoe_presets.json');
+const DEFAULT_ORDER = ['camera', 'subject', 'style', 'rule', 'steps', 'keep', 'look', 'negative', 'audio'];
 
+function buildShoePresetPrompt(key, { generic = true } = {}) {
+  const base = SHOE_PRESETS[key];
+  if (!base || key.startsWith('_')) throw new Error(`Không có preset giày "${key}" trong shoe_presets.json`);
+  const p = generic ? { ...base, ...base.generic } : base;
+  const prompt = [
+    // intro: dòng mở đầu riêng (vd video 2 cảnh); không có thì là 1 cảnh quay liền
+    p.intro || `${p.seconds}s vertical ${p.aspect} video, one continuous take, starting from the starting image.`,
+    ...(p.order || DEFAULT_ORDER).flatMap((k) => (k === 'steps'
+      ? p.steps.map((s) => `${s.label ? `${s.label}, ` : ''}${s.from}–${s.to}s: ${s.move}.`)
+      : [p[k]].filter(Boolean)))
+  ].join('\n');
+  return { prompt, seconds: p.seconds, preset: key };
+}
+
+const shoePresetKeys = () => Object.keys(SHOE_PRESETS).filter((k) => !k.startsWith('_'));
+
+module.exports = { buildShoePrompt, TIMELINES, buildShoePresetPrompt, shoePresetKeys, SHOE_PRESETS };
+
+// node shoe_prompt.js [6|8] [loại]            -> prompt ngắm giày cũ
+// node shoe_prompt.js giay_cao_got [--tested] -> prompt video theo preset (--tested: bản gốc đã chạy thử)
 if (require.main === module) {
-  console.log(buildShoePrompt({ seconds: Number(process.argv[2]) || 6, productType: process.argv[3] || '' }).prompt);
+  const [a, b] = process.argv.slice(2);
+  if (SHOE_PRESETS[a]) console.log(buildShoePresetPrompt(a, { generic: b !== '--tested' }).prompt);
+  else console.log(buildShoePrompt({ seconds: Number(a) || 6, productType: b || '' }).prompt);
 }

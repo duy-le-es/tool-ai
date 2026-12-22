@@ -4,6 +4,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { installCaptureHooks, waitAndCollectResults, clickAndCaptureFile } = require('./results');
 const { trimProfileCache } = require('./profile_cache');
+const { virtualDisplayLaunchOptions } = require('./virtual_display');
 require('dotenv').config();
 
 const FLOW_TOOL_URL = process.env.FLOW_TOOL_URL || 'https://flow.google.com/project/856dd52d-7081-4b09-8a04-b32e7b5b6a0d/tool/0f719f8f-3aa3-4c8a-8b73-edb5ecd9fa7b';
@@ -559,27 +560,37 @@ async function uploadDefaultFace(page, screenshotsDir) {
 async function readProductInfo(page) {
   const { card } = await findProductCard(page, 5000).catch(() => ({}));
   if (!card) return '';
-  return card.evaluate((el) => {
-    const field = el.querySelector('textarea, [contenteditable="true"]');
-    if (field) return (field.value ?? field.innerText ?? '').trim();
-    // UI Thời trang 1 người: mô tả hiện trong khung "MÔ TẢ CHI TIẾT SẢN PHẨM (AI TRÍCH XUẤT THAM KHẢO)"
-    // dạng chữ thường (không phải ô nhập) -> lấy chữ của khung đó, bỏ tiêu đề, nút và icon.
-    // UI mới: "KẾT QUẢ AI QUÉT ẢNH: CHI TIẾT SẢN PHẨM • CONTENT • HASHTAGS"
-    const labelRe = /KẾT\s*QUẢ\s*AI\s*QUÉT|MÔ\s*TẢ\s*CHI\s*TIẾT\s*SẢN\s*PHẨM|AI\s*TRÍCH\s*XUẤT/i;
-    const label = [...el.querySelectorAll('*')].find((n) => labelRe.test(n.textContent || '')
-      && ![...n.children].some((c) => labelRe.test(c.textContent || '')));
-    if (!label) return '';
-    const labelText = (label.innerText || label.textContent || '').trim();
+  return card.evaluate(readScanBoxText).catch(() => '');
+}
+
+// Đọc chữ trong khung sản phẩm (chạy trong trang). Tách riêng để test được bằng HTML mẫu.
+function readScanBoxText(el) {
+  const field = el.querySelector('textarea, [contenteditable="true"]');
+  if (field) return (field.value ?? field.innerText ?? '').trim();
+  // UI Thời trang 1 người: mô tả hiện trong khung "MÔ TẢ CHI TIẾT SẢN PHẨM (AI TRÍCH XUẤT THAM KHẢO)"
+  // dạng chữ thường (không phải ô nhập) -> lấy chữ của khung đó, bỏ tiêu đề, nút và icon.
+  // UI mới: "KẾT QUẢ AI QUÉT ẢNH: CHI TIẾT SẢN PHẨM • CONTENT • HASHTAGS"
+  const labelRe = /KẾT\s*QUẢ\s*AI\s*QUÉT|MÔ\s*TẢ\s*CHI\s*TIẾT\s*SẢN\s*PHẨM|AI\s*TRÍCH\s*XUẤT/i;
+  const label = [...el.querySelectorAll('*')].find((n) => labelRe.test(n.textContent || '')
+    && ![...n.children].some((c) => labelRe.test(c.textContent || '')));
+  if (!label) return '';
+  // Bỏ tiêu đề bằng cách xóa chính phần tử đó trong bản sao. Không so chữ: tiêu đề hiện IN HOA bằng CSS
+  // nên innerText (IN HOA) khác chữ gốc trong bản sao (vd "Kết Quả AI Quét Ảnh") -> trước đây không xóa được,
+  // bot tưởng tiêu đề là nội dung và coi như quét xong.
+  label.setAttribute('data-bot-scan-label', '1');
+  try {
     // Chỉ leo tối đa 4 cấp và dừng khi chạm khung có ảnh / ô nhập (tức đã ra tới cả khung sản phẩm).
     for (let box = label.parentElement, d = 0; box && box !== el && d < 4; box = box.parentElement, d++) {
       if (box.querySelector('img, input:not([type="file"])')) break;
       const clone = box.cloneNode(true);
-      clone.querySelectorAll('button, [role="button"], .material-symbols-outlined, .material-icons, input, svg').forEach((n) => n.remove());
-      const text = (clone.innerText || clone.textContent || '').replace(labelText, '').replace(/MÔ\s*TẢ\s*CHI\s*TIẾT\s*SẢN\s*PHẨM\s*(\([^)]*\))?/i, '').trim();
+      clone.querySelectorAll('[data-bot-scan-label], button, [role="button"], .material-symbols-outlined, .material-icons, input, svg').forEach((n) => n.remove());
+      const text = (clone.innerText || clone.textContent || '').replace(/MÔ\s*TẢ\s*CHI\s*TIẾT\s*SẢN\s*PHẨM\s*(\([^)]*\))?/i, '').trim();
       if (text.length > 20) return text;
     }
     return '';
-  }).catch(() => '');
+  } finally {
+    label.removeAttribute('data-bot-scan-label');
+  }
 }
 
 async function clearProductInfo(page) {
@@ -1643,6 +1654,65 @@ function pickCard(cards, videoIndex, videoKeys) {
   return { card: cards[videoIndex] || null, by: 'index' };
 }
 
+// Tải ảnh mới nhất của project ở chế độ "1K / Original size" (menu chuột phải -> Download -> 1K).
+// Mở TAB MỚI tới trang project để không rời applet (applet còn cần để bấm TẠO VIDEO), xong thì đóng tab.
+// Thẻ đầu có thể là video (menu tải không có 1K) -> thử lần lượt các thẻ kế tiếp.
+// preferSrcs: src ảnh cảnh vừa tạo trong applet; thẻ có URL trùng (bỏ query) được thử trước.
+async function downloadNewestImage1K(page, outDir, { flowUrl, screenshotsDir, preferSrcs = [], maxCards = 4 } = {}) {
+  const projectMatch = (page.url() || '').match(/https:\/\/flow\.google\.com\/project\/[^/?#]+/)
+    || (flowUrl || '').match(/https:\/\/flow\.google\.com\/project\/[^/?#]+/);
+  if (!projectMatch) throw new Error('Không xác định được URL project Flow để tải ảnh 1K');
+  fs.mkdirSync(outDir, { recursive: true });
+  const tab = await page.context().newPage();
+  try {
+    console.error(`🖼️ Mở tab mới tới project để tải ảnh 1K: ${projectMatch[0]}`);
+    await tab.goto(projectMatch[0], { waitUntil: 'domcontentloaded', timeout: 60000 });
+    let cards = [];
+    for (let i = 0; i < 20 && !cards.length; i += 1) {
+      await tab.waitForTimeout(1000);
+      cards = await listVideoCards(tab);
+    }
+    if (!cards.length) throw new Error('Trang project không hiện thẻ ảnh nào');
+    const bare = (u) => String(u).split('?')[0];
+    const wanted = new Set(preferSrcs.map(bare));
+    const ordered = [
+      ...cards.filter((c) => c.keys.some((k) => wanted.has(bare(k)))),
+      ...cards.filter((c) => !c.keys.some((k) => wanted.has(bare(k))))
+    ].slice(0, maxCards);
+
+    for (const [i, card] of ordered.entries()) {
+      await tab.keyboard.press('Escape').catch(() => {});
+      await tab.mouse.click(card.x, card.y, { button: 'right' }).catch(() => {});
+      const download = tab.locator('[role="menuitem"], .mat-mdc-menu-item, button').filter({ hasText: /^\s*\S*\s*(Download|Tải\s*xuống)\s*\S*\s*$/i }).last();
+      if (!await download.waitFor({ state: 'visible', timeout: 4000 }).then(() => true).catch(() => false)) {
+        console.error(`⏭️ Thẻ ${i + 1}: không mở được menu Download`);
+        continue;
+      }
+      await download.hover().catch(() => {});
+      await tab.waitForTimeout(500);
+      await download.click().catch(() => {});
+      const option = tab.locator('[role="menuitem"], .mat-mdc-menu-item, button')
+        .filter({ hasText: /(Original\s*size|Kích\s*thước\s*gốc)\s*\(\s*1K\s*\)|^\s*1K\b/i }).last();
+      if (!await option.waitFor({ state: 'visible', timeout: 3000 }).then(() => true).catch(() => false)) {
+        console.error(`⏭️ Thẻ ${i + 1}: không có mục 1K (có thể là video), thử thẻ kế tiếp`);
+        continue;
+      }
+      const saved = await clickAndCaptureFile(tab, tab.mainFrame(), option, path.join(outDir, `anh_1k_${Date.now()}`), 60000);
+      if (saved && fs.existsSync(saved)) {
+        console.error(`🎉 Đã tải ảnh 1K: ${saved}`);
+        return saved;
+      }
+      console.error(`⏭️ Thẻ ${i + 1}: bấm 1K nhưng không nhận được file`);
+    }
+    const errorShot = screenshotsDir ? path.join(screenshotsDir, `image_1k_fail_${Date.now()}.png`) : null;
+    if (errorShot) await tab.screenshot({ path: errorShot }).catch(() => {});
+    throw new Error(`Không tải được ảnh 1K từ ${ordered.length} thẻ đầu của project${errorShot ? ` (xem ${errorShot})` : ''}`);
+  } finally {
+    await tab.close().catch(() => {});
+    await page.bringToFront().catch(() => {});
+  }
+}
+
 // Ghi lại các thông báo nổi (toast) của Flow trong lúc đợi tải: chúng tự tắt sau vài giây nên ảnh chụp lúc
 // hết giờ không còn thấy lý do lỗi. Trả về hàm stop() -> danh sách thông báo đã thấy.
 function watchFlowNotices(page) {
@@ -1698,7 +1768,7 @@ async function downloadOriginalVideoFromTab(page, outDir, { onProgress = () => {
 
   // 3. Tìm mục Download trong menu
   const downloadMenuItem = page.locator('[role="menuitem"], .mat-mdc-menu-item, button, div')
-    .filter({ hasText: /Download/i })
+    .filter({ hasText: /Download|Tải\s*xuống/i })
     .last();
 
   let menuOpened = await downloadMenuItem.waitFor({ state: 'visible', timeout: 4000 }).then(() => true).catch(() => false);
@@ -1729,7 +1799,7 @@ async function downloadOriginalVideoFromTab(page, outDir, { onProgress = () => {
     .filter({ hasText: /1080p/i })
     .last();
   const originalOption = page.locator('[role="menuitem"], .mat-mdc-menu-item, button, span')
-    .filter({ hasText: /Original\s*size/i })
+    .filter({ hasText: /Original\s*size|Kích\s*thước\s*gốc/i })
     .last();
 
   const upscaleVisible = await upscaleOption.waitFor({ state: 'visible', timeout: 3000 }).then(() => true).catch(() => false);
@@ -2161,6 +2231,7 @@ async function runAutomationAttempt(imagePaths, { onProgress = () => {}, onScree
   }
   trimProfileCache(userDataDir);
   const context = await chromium.launchPersistentContext(userDataDir, {
+    ...(await virtualDisplayLaunchOptions()), // Chrome có cửa sổ chạy trên màn hình ảo (VIRTUAL_DISPLAY)
     headless: HEADLESS,
     args: [
       '--no-sandbox',
@@ -2375,6 +2446,7 @@ async function withStandaloneFlow(userDataDir, flowUrl, work) {
   const screenshotsDir = path.join(__dirname, 'screenshots');
   fs.mkdirSync(screenshotsDir, { recursive: true });
   const context = await chromium.launchPersistentContext(userDataDir, {
+    ...(await virtualDisplayLaunchOptions()), // Chrome có cửa sổ chạy trên màn hình ảo (VIRTUAL_DISPLAY)
     headless: process.env.HEADLESS === 'true',
     args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-blink-features=AutomationControlled'],
     viewport: { width: 1440, height: 900 }
@@ -2405,6 +2477,7 @@ async function downloadUpscaledStandalone({ userDataDir, flowUrl, outDir, onProg
   fs.mkdirSync(outDir, { recursive: true });
   const headless = process.env.HEADLESS === 'true';
   const context = await chromium.launchPersistentContext(userDataDir, {
+    ...(await virtualDisplayLaunchOptions()), // Chrome có cửa sổ chạy trên màn hình ảo (VIRTUAL_DISPLAY)
     headless,
     args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-blink-features=AutomationControlled'],
     viewport: { width: 1440, height: 900 }
@@ -2437,7 +2510,8 @@ module.exports = {
     findInFrames, actionControl, isClickable, describeSearch, findProductCard, uploadViaAssetPicker, makeShortUploadCopy,
     productCardImageCount, waitForProductCardImage, runProductScan, readProductState, findProduceCta,
     clickAndConfirmProduction, cleanErrorMessage, flowPageClosedError, FLOW_LOAD_TIMEOUT_MS, RENDER_TIMEOUT_MIN,
-    storyboardImageSources, waitForSceneImages, saveImageItems, readSceneDialogues, storyboardSceneCount, appletTextLines
+    storyboardImageSources, waitForSceneImages, saveImageItems, readSceneDialogues, storyboardSceneCount, appletTextLines,
+    downloadNewestImage1K
   }
 };
 

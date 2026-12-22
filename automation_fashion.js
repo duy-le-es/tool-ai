@@ -14,6 +14,7 @@ const fs = require('fs');
 const { installCaptureHooks, waitAndCollectResults } = require('./results');
 const { trimProfileCache } = require('./profile_cache');
 const { helpers: h, snapshotVideosTab, downloadRecentVideosFromTab } = require('./automation');
+const { virtualDisplayLaunchOptions } = require('./virtual_display');
 require('dotenv').config();
 
 const HEADLESS = process.env.HEADLESS === 'true';
@@ -103,6 +104,7 @@ async function startFashion(imagePaths, { resolution = '720p', userDataDir, flow
   console.error(`🚀 [Thời trang] Mở Chrome hồ sơ ${userDataDir}`);
   trimProfileCache(userDataDir);
   const context = await chromium.launchPersistentContext(userDataDir, {
+    ...(await virtualDisplayLaunchOptions()), // Chrome có cửa sổ chạy trên màn hình ảo (VIRTUAL_DISPLAY)
     headless: HEADLESS,
     args: [
       '--no-sandbox', '--disable-setuid-sandbox', '--disable-blink-features=AutomationControlled',

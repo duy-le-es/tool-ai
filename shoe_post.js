@@ -1,14 +1,16 @@
 // Hậu kỳ Flow 5 "Giày và Áo quần": video 1080p tải từ Flow -> 1 video hoàn chỉnh để đăng.
 //   1. Chuẩn hóa video Flow về 1080x1920, giữ nguyên nhịp khung của Flow (24fps; đổi lên 30 sẽ nhân đôi khung -> giật nhẹ); che dấu ✦ góc phải dưới (đắp mảng sàn sạch bên cạnh, viền mờ dần)
-//   2. Giày: nối SAU đoạn intro mờ SHOE_INTRO_VIDEO (mặc định videos/fb/reel_4s_A_new_blur.mp4, không tiếng -> chèn im lặng)
+//   2. Giày: KHÔNG nối intro, dùng thẳng video Flow (chuẩn hóa + cân màu + che ✦)
 //      Áo quần: 3s video THẬT của shop FASHION5_SOURCE_VIDEO (mặc định videos/fb/aoquan_goc_shop1.mp4), mờ hẳn chỉ còn
 //      màu, logo + chữ slogan nổi lên trên -> mờ dần sang cảnh đồ ngủ FASHION5_SCENE1_VIDEO (mặc định
 //      videos/fb/intro_aoquan_dongu.mp4 = result1, cắt ở giây 3,0 lúc tay áp lên đầu) -> hiệu ứng "zoom nhòe"
 //      (cảnh đồ ngủ phóng to + nhòe, trang phục mới hiện ra từ khung phóng to rồi thu về rõ) -> video Flow.
-//   3. Gắn chữ slogan + logo Camé House lên đoạn mờ (make_tet_title.py: random style + câu;
-//      Giày: slogans_tet.json | Áo quần: slogans_thoitrang.json)
+//   3. Giày: logo Camé House nhỏ góc trái trên suốt video + thẻ slogan bên cạnh SHOE_SLOGAN_SEC giây đầu
+//      (make_tet_title.py badge, câu random trong slogans_tet.json)
+//      Áo quần: chữ slogan + logo to lên đoạn mờ (make_tet_title.py video: random style + câu, slogans_thoitrang.json)
 //   3b. Cân màu video Flow (color_match.py) theo nền tham chiếu để các video ra đồng đều:
 //      Giày: ảnh mẫu SHOE_MODEL_IMAGE (mặc định image/giay.png) | Áo quần: video thật của shop. Tắt: SHOE_COLOR_MATCH=false
+//   3c. Tắt hết tiếng gốc, ghép 1 bài nhạc nền ngẫu nhiên trong SHOE_BGM_DIR (mặc định music/bgm), nhỏ dần ở cuối
 //   4. Đo thông số file cuối (độ phân giải, fps, thời lượng, bitrate, dung lượng, tiếng) để báo về Telegram
 //
 // Chạy thử: node shoe_post.js <video_flow.mp4> [--out file.mp4] [--style 2_tet_do_vang] [--slogan 1] [--category fashion]
@@ -53,6 +55,8 @@ const FASHION_TRANSITION = (process.env.FASHION5_TRANSITION || '').trim() || 'zo
 const SLOGAN_FILES = { shoe: 'slogans_tet.json', fashion: 'slogans_thoitrang.json' };
 const introFor = (category) => (category === 'fashion' ? FASHION_SOURCE : INTRO);
 const TITLE_ON = process.env.SHOE_TITLE !== 'false';
+// Giày: thẻ slogan hiện bao nhiêu giây đầu (logo nhỏ thì hiện suốt video)
+const SHOE_SLOGAN_SEC = Number(process.env.SHOE_SLOGAN_SEC) || 4;
 const REMOVE_WATERMARK = process.env.SHOE_REMOVE_WATERMARK !== 'false';
 const COLOR_MATCH = process.env.SHOE_COLOR_MATCH !== 'false';
 // Tham chiếu màu bên Giày: SHOE_COLOR_REF, không có thì ảnh mẫu ô 1 (cảnh Flow được tạo từ ảnh này)
@@ -60,6 +64,13 @@ const SHOE_COLOR_REF = (() => {
   const raw = (process.env.SHOE_COLOR_REF || '').trim() || (process.env.SHOE_MODEL_IMAGE || '').trim() || 'image/giay.png';
   return /^(none|off|false|0)$/i.test(raw) ? null : resolvePath(raw);
 })();
+// Nhạc nền: tắt hết tiếng gốc, thay bằng 1 bài ngẫu nhiên trong SHOE_BGM_DIR (mặc định music/bgm).
+// Thư mục trống / không có -> giữ tiếng gốc. Tắt hẳn: SHOE_BGM_DIR=none
+const BGM_DIR = (() => {
+  const raw = (process.env.SHOE_BGM_DIR || '').trim() || 'music/bgm';
+  return /^(none|off|false|0)$/i.test(raw) ? null : resolvePath(raw);
+})();
+const BGM_FADE_OUT = 1.0; // giây nhỏ dần ở cuối video
 
 const run = (cmd, args) => new Promise((resolve, reject) => {
   execFile(cmd, args, { maxBuffer: 50 * 1024 * 1024 }, (err, stdout, stderr) => {
@@ -98,9 +109,9 @@ const watermarkPatch = (t = '') =>
 const WATERMARK_PATCH = watermarkPatch();
 
 // Cân màu video Flow theo tham chiếu; lỗi thì bỏ qua (trả null), không làm hỏng cả hậu kỳ.
-async function colorMatch(flowVideo, category, introFile) {
+async function colorMatch(flowVideo, category, introFile, colorRef = null) {
   if (!COLOR_MATCH) return null;
-  const ref = category === 'fashion' ? FASHION_SCENE1 : SHOE_COLOR_REF;
+  const ref = category === 'fashion' ? FASHION_SCENE1 : (process.env.SHOE_COLOR_REF || '').trim() ? SHOE_COLOR_REF : (colorRef || SHOE_COLOR_REF);
   if (!ref || !fs.existsSync(ref)) return null;
   const args = ['-I', path.join(__dirname, 'color_match.py'), flowVideo, ref];
   if (category === 'fashion') args.push('--ref-until', String(FASHION.SCENE1_CUT - 0.5));
@@ -114,33 +125,23 @@ async function colorMatch(flowVideo, category, introFile) {
 }
 const colorChain = (cm) => (cm?.filter ? `,${cm.filter}` : '');
 
-async function joinIntro(flowVideo, out, introFile, cm) {
-  if (!fs.existsSync(introFile)) throw new Error(`Không thấy video intro (SHOE_INTRO_VIDEO / FASHION5_INTRO_VIDEO): ${introFile}`);
-  const intro = await probe(introFile);
+// Giày: chỉ chuẩn hóa video Flow (1080x1920, cân màu, che ✦, giữ fps), không nối intro. Không có tiếng -> chèn im lặng.
+// clean=true: video tự dựng (0 credit) không có dấu ✦ của Flow → không che dấu.
+async function prepShoe(flowVideo, out, cm, clean = false) {
   const main = await probe(flowVideo);
   const FPS = outFps(main);
   const scale = `scale=${W}:${H}:force_original_aspect_ratio=increase:flags=lanczos,crop=${W}:${H}`;
-  const mainChain = `[1:v]${scale}${colorChain(cm)}${REMOVE_WATERMARK ? `,${WATERMARK_PATCH}` : ''},fps=${FPS},setsar=1,format=yuv420p[v1]`;
-  const args = ['-v', 'error', '-y', '-i', introFile, '-i', flowVideo,
-    '-f', 'lavfi', '-t', intro.duration.toFixed(3), '-i', 'anullsrc=r=48000:cl=stereo'];
-  let mainAudio = '[a1]';
-  let audioChain = '[1:a]aresample=48000,aformat=channel_layouts=stereo[a1]';
-  if (!main.hasAudio) {
-    args.push('-f', 'lavfi', '-t', main.duration.toFixed(3), '-i', 'anullsrc=r=48000:cl=stereo');
-    mainAudio = '[3:a]';
-    audioChain = null;
-  }
+  const args = ['-v', 'error', '-y', '-i', flowVideo];
+  if (!main.hasAudio) args.push('-f', 'lavfi', '-t', main.duration.toFixed(3), '-i', 'anullsrc=r=48000:cl=stereo');
   const fc = [
-    `[0:v]${scale},fps=${FPS},setsar=1,format=yuv420p[v0]`,
-    mainChain,
-    audioChain,
-    `[v0][2:a][v1]${mainAudio}concat=n=2:v=1:a=1[v][a]`
-  ].filter(Boolean).join(';');
-  await run('ffmpeg', [...args, '-filter_complex', fc, '-map', '[v]', '-map', '[a]', '-map_metadata', '-1',
+    `[0:v]${scale}${colorChain(cm)}${REMOVE_WATERMARK && !clean ? `,${WATERMARK_PATCH}` : ''},fps=${FPS},setsar=1,format=yuv420p[v]`,
+    `[${main.hasAudio ? 0 : 1}:a]aresample=48000,aformat=channel_layouts=stereo[a]`
+  ].join(';');
+  await run('ffmpeg', [...args, '-filter_complex', fc, '-map', '[v]', '-map', '[a]', '-map_metadata', '-1', '-shortest',
     '-c:v', 'libx264', '-preset', 'slow', '-crf', '17', '-pix_fmt', 'yuv420p',
     '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709',
     '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', out]);
-  return { intro, main };
+  return { intro: { duration: 0 }, main };
 }
 
 // Zoom nhòe: phóng to (eased) + nhòe dần ở CUỐI đoạn (out=true) hoặc từ phóng to + nhòe về bình thường ở ĐẦU đoạn.
@@ -216,13 +217,56 @@ async function joinFashion(flowVideo, out, sourceFile, cm) {
   return { intro: { ...real, duration: off1 }, main, scene1Duration: off2 - off1 + d2 };
 }
 
-async function addTitle(input, out, { until, style, slogan, category = 'shoe', dy = 0 } = {}) {
+function pickBgm() {
+  if (!BGM_DIR || !fs.existsSync(BGM_DIR)) return null;
+  const list = fs.readdirSync(BGM_DIR).filter((f) => /\.(mp3|m4a|aac|wav|ogg)$/i.test(f));
+  return list.length ? path.join(BGM_DIR, list[Math.floor(Math.random() * list.length)]) : null;
+}
+
+// Bỏ tiếng gốc, ghép nhạc nền (lặp lại nếu ngắn hơn video), nhỏ dần ở cuối. Video copy nguyên, không nén lại.
+async function replaceAudio(input, out, music) {
+  const dur = (await probe(input)).duration;
+  const fadeAt = Math.max(0, dur - BGM_FADE_OUT);
+  await run('ffmpeg', ['-v', 'error', '-y', '-i', input, '-stream_loop', '-1', '-i', music,
+    '-filter_complex', `[1:a]aresample=48000,aformat=channel_layouts=stereo,atrim=duration=${dur.toFixed(3)},` +
+      `afade=t=out:st=${fadeAt.toFixed(3)}:d=${BGM_FADE_OUT}[a]`,
+    '-map', '0:v', '-map', '[a]', '-map_metadata', '-1',
+    '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-shortest', '-movflags', '+faststart', out]);
+}
+
+// Chữ giới thiệu theo cảnh: số cụm bằng số bước của preset thì mỗi cụm theo đúng 1 bước,
+// không thì chia đều thời lượng video. Vị trí: step.caption > preset.captionPos > góc trái dưới logo.
+const CAPTION_POS = { x: 90, y: 380, align: 'left' };
+function captionPlan(overlays, { steps = [], pos } = {}, duration) {
+  const n = overlays.length;
+  const byStep = steps.length === n;
+  const end = duration - 0.1;
+  return overlays.map((o, i) => {
+    const s = byStep ? steps[i] : { from: (duration * i) / n, to: (duration * (i + 1)) / n };
+    return {
+      ...o,
+      start: +Math.max(i === 0 ? 0.2 : 0, Number(s.from)).toFixed(2),
+      end: +Math.min(end, Number(s.to)).toFixed(2),
+      ...CAPTION_POS, ...(pos || {}), ...((byStep && s.caption) || {})
+    };
+  });
+}
+
+async function addTitle(input, out, { until, style, slogan, category = 'shoe', dy = 0, captions = null } = {}) {
+  const badge = category !== 'fashion';
   const args = [path.join(__dirname, 'make_tet_title.py'), '--slogans', SLOGAN_FILES[category] || SLOGAN_FILES.shoe,
     ...(dy ? ['--dy', String(dy)] : []),
-    'video', input, out, '--until', until.toFixed(2)];
-  if (style) args.push('--style', style);
+    badge ? 'badge' : 'video', input, out, '--until', until.toFixed(2)];
+  if (style && !badge) args.push('--style', style);
   if (slogan) args.push('--slogan', String(slogan));
-  const stdout = await run('python3', args);
+  let capFile = null;
+  if (badge && captions?.length) {
+    capFile = `${out}.captions.json`;
+    fs.writeFileSync(capFile, JSON.stringify(captions));
+    args.push('--captions', capFile);
+  }
+  const stdout = await run('python3', args).finally(() => capFile && fs.rmSync(capFile, { force: true }));
+  if (capFile) return { style: 'captions', slogan: captions.map((c) => [c.head, c.sub].filter(Boolean).join(' – ')).join(' | ') };
   return {
     style: (stdout.match(/style\s*:\s*(\S+)/) || [])[1] || null,
     slogan: (stdout.match(/câu\s*\d+\s*:\s*(.+)/) || [])[1]?.trim() || null
@@ -232,20 +276,26 @@ async function addTitle(input, out, { until, style, slogan, category = 'shoe', d
 /**
  * @returns {Promise<{out, specs, style, slogan, introDuration, mainDuration, source, titleError}>}
  */
-async function postProcessShoe(flowVideo, { out, style, slogan, category = 'shoe' } = {}) {
+// colorRef: ảnh tham chiếu màu bên Giày (ảnh mẫu của loại giày); SHOE_COLOR_REF trong .env được ưu tiên hơn
+// overlays: [{head, sub}] chữ giới thiệu từ applet; captionSteps: { steps:[{from,to,caption?}], pos } của preset.
+// Có overlays thì thay thẻ slogan bằng chữ theo cảnh (logo vẫn giữ).
+// clean=true: video "nhanh 0 credit" dựng từ chính ảnh 9:16 → không cân màu, không che dấu ✦.
+async function postProcessShoe(flowVideo, { out, style, slogan, category = 'shoe', colorRef = null, overlays = null, captionSteps = {}, clean = false } = {}) {
   const base = path.join(path.dirname(flowVideo), path.basename(flowVideo, path.extname(flowVideo)));
   out = out || `${base}_hoanchinh.mp4`;
   const joined = `${base}_noi_intro.mp4`;
   const introFile = introFor(category);
-  const color = await colorMatch(flowVideo, category, introFile);
+  const color = clean ? null : await colorMatch(flowVideo, category, introFile, colorRef);
   const { intro, main, scene1Duration } = category === 'fashion'
     ? await joinFashion(flowVideo, joined, introFile, color)
-    : await joinIntro(flowVideo, joined, introFile, color);
+    : await prepShoe(flowVideo, joined, color, clean);
   let title = { style: null, slogan: null };
   let titleError = null;
   if (TITLE_ON) {
     try {
-      title = await addTitle(joined, out, { until: intro.duration, style, slogan, category });
+      const until = category === 'fashion' ? intro.duration : Math.min(SHOE_SLOGAN_SEC, main.duration);
+      const captions = category !== 'fashion' && overlays?.length ? captionPlan(overlays, captionSteps, main.duration) : null;
+      title = await addTitle(joined, out, { until, style, slogan, category, captions });
     } catch (e) {
       titleError = e.message;
       console.warn('⚠️ Gắn chữ Tết lỗi, dùng bản nối intro không chữ:', e.message);
@@ -255,9 +305,23 @@ async function postProcessShoe(flowVideo, { out, style, slogan, category = 'shoe
     fs.copyFileSync(joined, out);
   }
   fs.rmSync(joined, { force: true });
+  let music = pickBgm();
+  let musicError = null;
+  if (music) {
+    const withMusic = `${base}_nhac.mp4`;
+    try {
+      await replaceAudio(out, withMusic, music);
+      fs.renameSync(withMusic, out);
+    } catch (e) {
+      musicError = e.message;
+      console.warn('⚠️ Ghép nhạc nền lỗi, giữ tiếng gốc:', e.message);
+      fs.rmSync(withMusic, { force: true });
+      music = null;
+    }
+  }
   return {
-    out, specs: await probe(out), style: title.style, slogan: title.slogan, titleError, color,
-    introDuration: intro.duration, scene1Duration, mainDuration: main.duration, source: main
+    out, specs: await probe(out), style: title.style, slogan: title.slogan, titleError, color, music, musicError,
+    introDuration: intro.duration, scene1Duration, mainDuration: main.duration, source: main, clean
   };
 }
 
@@ -266,17 +330,32 @@ function specsText(r) {
   const s = r.specs;
   const src = r.source;
   return [
-    `📐 ${s.width}x${s.height} • ${Math.round(s.fps)}fps • ${s.duration.toFixed(1)}s (intro ${r.introDuration.toFixed(1)}s${r.scene1Duration ? ` + đồ ngủ ${r.scene1Duration.toFixed(1)}s` : ''} + video ${r.mainDuration.toFixed(1)}s)`,
+    `📐 ${s.width}x${s.height} • ${Math.round(s.fps)}fps • ${s.duration.toFixed(1)}s` +
+      (r.introDuration ? ` (intro ${r.introDuration.toFixed(1)}s${r.scene1Duration ? ` + đồ ngủ ${r.scene1Duration.toFixed(1)}s` : ''} + video ${r.mainDuration.toFixed(1)}s)` : ''),
     `🎞️ ${String(s.videoCodec).toUpperCase()} ${s.videoKbps ? `${(s.videoKbps / 1000).toFixed(1)} Mbps` : ''} • ${s.hasAudio ? `🔊 ${String(s.audioCodec).toUpperCase()} ${s.audioKbps || ''}kbps ${s.sampleRate / 1000}kHz` : '🔇 không tiếng'} • 💾 ${s.sizeMb.toFixed(1)} MB`,
-    `📥 Nguồn Flow: ${src.width}x${src.height} ${Math.round(src.fps)}fps${src.hasAudio ? '' : ' (không tiếng)'}${REMOVE_WATERMARK ? ' • đã che dấu ✦' : ''}`,
+    r.clean ? `📥 Video nhanh dựng từ ảnh 9:16 (0 credit): ${src.width}x${src.height} ${Math.round(src.fps)}fps`
+      : `📥 Nguồn Flow: ${src.width}x${src.height} ${Math.round(src.fps)}fps${src.hasAudio ? '' : ' (không tiếng)'}${REMOVE_WATERMARK ? ' • đã che dấu ✦' : ''}`,
     r.color?.filter
       ? `🌈 Cân màu theo ${path.basename(r.color.ref)}: R×${r.color.gains[0]} G×${r.color.gains[1]} B×${r.color.gains[2]}`
       : (r.color ? '🌈 Màu đã khớp tham chiếu, không cần chỉnh' : ''),
-    r.style ? `🎨 Kiểu chữ: ${r.style}\n💬 "${r.slogan}"` : (r.titleError ? `⚠️ Chưa gắn được chữ slogan: ${String(r.titleError).slice(0, 200)}` : '')
+    r.music ? `🎵 Nhạc nền: ${path.basename(r.music)} (đã tắt tiếng gốc)`
+      : (r.musicError ? `⚠️ Chưa ghép được nhạc nền, giữ tiếng gốc: ${String(r.musicError).slice(0, 200)}` : ''),
+    r.style === 'captions' ? `🎨 Logo góc trên + chữ giới thiệu theo cảnh\n💬 ${r.slogan}`
+      : r.style ? `🎨 ${r.style === 'badge' ? 'Logo góc trên + thẻ slogan' : `Kiểu chữ: ${r.style}`}\n💬 "${r.slogan}"` : (r.titleError ? `⚠️ Chưa gắn được chữ slogan: ${String(r.titleError).slice(0, 200)}` : '')
   ].filter(Boolean).join('\n');
 }
 
-module.exports = { postProcessShoe, specsText, probe, INTRO, introFor };
+// Video nhanh 0 credit: lia/zoom trên ảnh 9:16 theo các cảnh quickShots của preset (quick_video.py).
+// Trả { out, duration, steps } — steps dùng để canh chữ giới thiệu đúng từng cảnh.
+async function makeQuickVideo(image, out, { shots = null, seconds = 8 } = {}) {
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  const args = [path.join(__dirname, 'quick_video.py'), image, out, '--seconds', String(seconds)];
+  if (shots?.length) args.push('--shots', JSON.stringify(shots));
+  const stdout = await run('python3', args);
+  return JSON.parse(String(stdout).trim().split('\n').pop());
+}
+
+module.exports = { postProcessShoe, specsText, probe, INTRO, introFor, captionPlan, makeQuickVideo };
 
 if (require.main === module) {
   const argv = process.argv.slice(2);
