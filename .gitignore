@@ -30,3 +30,6 @@ yarn-error.log*
 # OS files
 .DS_Store
 Thumbs.db
+
+# Ảnh tham chiếu lấy từ web (không commit)
+anh-web/

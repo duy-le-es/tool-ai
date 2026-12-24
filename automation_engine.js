@@ -3,6 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const { installCaptureHooks, waitAndCollectResults } = require('./results');
+const { virtualDisplayLaunchOptions } = require('./virtual_display');
 require('dotenv').config();
 
 const FLOW_TOOL_URL = process.env.FLOW_TOOL_URL || 'https://flow.google.com/project/856dd52d-7081-4b09-8a04-b32e7b5b6a0d/tool/0f719f8f-3aa3-4c8a-8b73-edb5ecd9fa7b';
@@ -230,6 +231,7 @@ async function runAutomation(imagePaths, { onProgress = () => {}, videoDuration 
 
   console.error('🚀 Khởi động trình duyệt...');
   const context = await chromium.launchPersistentContext(USER_DATA_DIR, {
+    ...(await virtualDisplayLaunchOptions()), // Chrome có cửa sổ chạy trên màn hình ảo (VIRTUAL_DISPLAY)
     headless: HEADLESS,
     args: [
       '--no-sandbox',

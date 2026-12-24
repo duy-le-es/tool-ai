@@ -44,14 +44,17 @@ const { runAutomation, downloadOriginalVideoFromTab, downloadUpscaledStandalone,
 const { uploadToTikTok } = require('./tiktok_upload');
 const { findTikTokUrl, parseProductLink, shortProductName } = require('./product_link');
 const { getFlowCredits, waitCreditsIdle } = require('./google_credits');
-const { listGoogleAccounts, getGoogleAccount, listMevabeAccounts, listFashionAccounts, listSoloAccounts, listShoeAccounts } = require('./accounts');
+const { listGoogleAccounts, getGoogleAccount, listMevabeAccounts, listFashionAccounts, listSoloAccounts, listShoeAccounts, listVideoAccounts } = require('./accounts');
+const { createVideoFromImage, only720, VIDEO_MODEL, FALLBACK_MODEL } = require('./flow_video');
+const { createVideoViaTool, isToolUrl } = require('./flow_video_tool');
+const { buildShoePresetPrompt, SHOE_PRESETS } = require('./shoe_prompt');
 const { startMevabe, CATEGORIES: MEVABE_CATEGORIES, DURATIONS: MEVABE_DURATIONS } = require('./automation_mevabe');
 const { startFashion, RESOLUTIONS: FASHION_RESOLUTIONS } = require('./automation_fashion');
 const { startSolo, splitScanText: soloSplitScan, fixedModelImage: soloModelImage, DURATIONS: SOLO_DURATIONS, DEFAULT_DURATION: SOLO_DEFAULT_DURATION, RESOLUTIONS: SOLO_RESOLUTIONS, PROMPT_MODES: SOLO_PROMPT_MODES, SECONDS: SOLO_SECONDS } = require('./automation_solo');
 const { recordDanceHistory, splitLyrics, lyricsTimeline } = require('./dance_prompt');
 const { postProcessDance } = require('./dance_post');
-const { startShoe, shoeModelImage, DURATIONS: SHOE_DURATIONS, DEFAULT_DURATION: SHOE_DEFAULT_DURATION, CATEGORIES: SHOE_CATEGORIES, DEFAULT_CATEGORY: SHOE_DEFAULT_CATEGORY } = require('./automation_shoe');
-const { postProcessShoe, specsText, introFor: shoeIntroFor } = require('./shoe_post');
+const { makeShoeImage, shoeModelImage, captionsFromScan, CATEGORIES: SHOE_CATEGORIES, DEFAULT_CATEGORY: SHOE_DEFAULT_CATEGORY } = require('./automation_shoe');
+const { postProcessShoe, specsText, makeQuickVideo } = require('./shoe_post');
 const { createResultPublisher, formatPostText } = require('./result_group');
 const { killPreviousInstances } = require('./kill_previous');
 const { getWatchStatus, startWatch, stopWatch, checkTikTokLogin, monitorWatch } = require('./tiktok_watch_control');
@@ -253,6 +256,7 @@ async function processQueue() {
   if (item.kind === 'fashion') return runFashionJob(item);
   if (item.kind === 'solo') return runSoloJob(item);
   if (item.kind === 'shoe') return runShoeJob(item);
+  if (item.kind === 'shoeVideo') return runShoeVideoJob(item);
   const { ctx, imagePaths, product, videoDuration, scheduleAt } = item;
   const account = item.account || listGoogleAccounts()[0];
   let keepSession = false;
@@ -4051,89 +4055,89 @@ solo.on('text', async (ctx, next) => {
   ).catch(() => {});
 });
 
-// ===== Flow Giày và Áo quần (Flow 5): 👟 Giày / 👗 Áo quần, 6s / 8s (group CHAT_SHOE_ID) =====
-// Gửi ảnh sản phẩm (+ chi tiết) -> chọn loại (Giày / Áo quần) + 6s / 8s -> chọn tài khoản -> bot tải ảnh (ô 1 Mẫu =
-// SHOE_MODEL_IMAGE, Áo quần: FASHION5_MODEL_IMAGE mặc định image/aoquan.png) lên Flow 5, AI QUÉT ẢNH, điền prompt theo loại
-// (Giày: shoe_prompt.js ngắm giày | Áo quần: fashion_prompt.js tạo dáng khoe đồ), tự bấm Sản xuất ->
-// gửi ảnh cảnh để duyệt -> Tạo video -> tự tải bản 1080p -> hậu kỳ (shoe_post.js): che dấu ✦, nối sau intro
-// SHOE_INTRO_VIDEO, gắn chữ slogan Tết + logo (random style/câu) -> gửi 1 video hoàn chỉnh + content + thông số.
+// ===== Flow Giày (Flow 5, applet "Ghép Sản Phẩm"): 👠 Giày cao gót / 🥿 Giày búp bê / 👟 Giày thể thao (group CHAT_SHOE_ID) =====
+// Gửi ảnh sản phẩm (+ chi tiết) -> chọn loại giày -> chọn tài khoản -> bot mở applet (FLOW_TOOL_5_URL / FLOW_TOOL_5__N):
+// ô 01 = ảnh mẫu của loại (shoe_presets.json: modelImage), ô 02 = sản phẩm, ô 03 = chi tiết -> Tạo ảnh 9:16 + Quét chi tiết
+// -> gửi ảnh 9:16 + content & hashtag -> 🎬 Tạo video -> chọn tài khoản video (FLOW_VIDEO_URL / FLOW_VIDEO__N): ảnh 9:16 làm
+// khung đầu, prompt chuyển động theo loại (shoe_prompt.js: buildShoePresetPrompt) -> tải 1080p -> hậu kỳ (shoe_post.js).
 // Dùng chung hàng đợi (mỗi lúc chỉ 1 Chrome chạy Flow).
 const shoe = new Composer();
-const shoeDrafts = new Map(); // chatId -> { images, pendingDownloads, menuTimer, category, duration, promptMode, view, accounts }
-const shoeSessions = new Map(); // chatId -> { ctx, session, busy, timer, job, dance, scenesReady, produced }
-const shoeFinished = new Map(); // chatId -> { flowFile, caption, category } để làm lại chữ khác mà không cần render lại
-const SH_PROMPT_MODES = { bot: '🤖 Bot viết prompt', auto: '⚡ Flow tự prompt' };
-const SH_DURATION_BUTTONS = { 6: '⚡ 6 giây (nhanh)', 8: '⏱️ 8 giây' };
-const SH_PROMPT_DESC = {
-  shoe: 'người mẫu ngắm giày, nhón gót xoay mũi giày, vén tóc',
-  fashion: 'người mẫu tạo dáng tại chỗ khoe đồ: vuốt tóc, xoay 3/4, vuốt vải, nghiêng đầu'
-};
-const SH_TITLE_DESC = { shoe: 'chữ Tết về giày', fashion: 'video thật mờ + chữ slogan → cảnh đồ ngủ → zoom nhòe sang trang phục' };
-const shPick = (selected, prefix, options) => Object.entries(options)
-  .map(([key, text]) => Markup.button.callback(`${String(selected) === key ? '✅ ' : ''}${text}`, `${prefix}:${key}`));
+const shoeDrafts = new Map(); // chatId -> { images, pendingDownloads, menuTimer, category, view, accounts, failedId }
+const shoeFinished = new Map(); // chatId -> { flowFile, caption, category, post, video } để làm lại chữ / đăng TikTok
+const shoeRetry = new Map(); // chatId -> { job, failedId }: bước tạo ảnh lỗi -> làm lại bằng tài khoản khác
+// Sau khi có ảnh 9:16, Chrome của applet được giữ mở để bấm "Tạo lại" (applet xóa ảnh đã chọn mỗi lần mở lại).
+// Phiên giữ hàng đợi (mỗi lúc 1 Chrome) nên tự đóng sau SHOE_SESSION_IDLE_MIN phút không thao tác (mặc định 10).
+const shoeSessions = new Map(); // chatId -> { session, ctx, busy, timer }
+const SHOE_SESSION_IDLE_MS = (Number(process.env.SHOE_SESSION_IDLE_MIN) || 10) * 60000;
+const SH_LABELS = ['sản phẩm', 'chi tiết'];
+const shoeSeconds = (category) => SHOE_PRESETS[category]?.seconds || 8;
+const shoeLabel = (category) => SHOE_CATEGORIES[category] || '👟 Giày';
 
-function shoeLabels(category = SHOE_DEFAULT_CATEGORY) {
-  return shoeModelImage(category) ? ['sản phẩm', 'chi tiết'] : ['người mẫu', 'sản phẩm', 'chi tiết'];
-}
-const shoeMin = (category) => shoeLabels(category).length - 1;
-const shoeMax = (category) => shoeLabels(category).length;
-const shoeOptionsText = (job) =>
-  `${SHOE_CATEGORIES[job.category]} ${SHOE_DURATIONS[job.duration].seconds}s • 720P HD • ${SH_PROMPT_MODES[job.promptMode]}`;
+// 1 ảnh + content (chú thích ảnh hoặc tin chữ gửi kèm): dùng thẳng ảnh đó làm khung đầu video, bỏ bước ghép ảnh trên applet
+const shoeDirect = (draft) => draft.images.length === 1 && !!draft.content?.trim();
 
 function shoeMenu(draft) {
-  const cat = draft.category;
-  const labels = shoeLabels(cat);
-  const n = draft.images.length;
-  const list = draft.images.map((_, i) => `  ${i + 1}. ${labels[i] || '(thừa, sẽ bỏ qua)'}`).join('\n');
-  const missing = n < shoeMin(cat) ? `\n⚠️ Cần thêm ảnh: ${labels.slice(n, shoeMin(cat)).join(', ')}` : '';
-  const model = shoeModelImage(cat);
+  const direct = shoeDirect(draft);
+  const keys = Object.keys(SHOE_CATEGORIES);
+  const rows = [];
+  for (let i = 0; i < keys.length; i += 2) {
+    rows.push(keys.slice(i, i + 2).map((k) => Markup.button.callback(SHOE_CATEGORIES[k], `sh_cat:${k}`)));
+  }
+  rows.push([Markup.button.callback('❌ Hủy', 'sh_cancel')]);
   return {
-    caption:
-      `${SHOE_CATEGORIES[cat]} — VIDEO GIÀY VÀ ÁO QUẦN${model ? ` — ảnh mẫu: ${path.relative(__dirname, model)}` : ''}\nĐã nhận ${n} ảnh:\n${list}${missing}\n\n` +
-      `Loại: ${SHOE_CATEGORIES[cat]} • Thời lượng: ${SHOE_DURATIONS[draft.duration].seconds}s • 720P HD (bot tự lấy bản 1080p khi xong)\n` +
-      `Prompt: ${SH_PROMPT_MODES[draft.promptMode]}${draft.promptMode === 'auto' ? ' (bot không điền ô prompt)' : ` (${SH_PROMPT_DESC[cat]})`}\n` +
-      `Hậu kỳ: nối sau intro + ${SH_TITLE_DESC[cat]} & logo (random)\n\n` +
-      (n >= shoeMin(cat) ? 'Bấm 🚀 Bắt đầu để chạy.' : 'Gửi tiếp ảnh còn thiếu (đúng thứ tự) rồi bấm Bắt đầu.'),
-    keyboard: Markup.inlineKeyboard([
-      shPick(cat, 'sh_cat', SHOE_CATEGORIES),
-      shPick(draft.duration, 'sh_dur', SH_DURATION_BUTTONS),
-      shPick(draft.promptMode, 'sh_pmode', SH_PROMPT_MODES),
-      [Markup.button.callback('🚀 Bắt đầu', 'sh_start'), Markup.button.callback('❌ Hủy', 'sh_cancel')]
-    ])
+    caption: direct
+      ? '👠🥿👟 VIDEO GIÀY — đã nhận 1 ảnh + content.\n' +
+        'Bot dùng thẳng ảnh này làm khung đầu video (không ghép ảnh trên applet), content bạn gửi làm caption.\n' +
+        'Chọn loại giày (chuyển động của video), sau đó chọn tài khoản tạo video.'
+      : `👠🥿👟 VIDEO GIÀY — đã nhận ${draft.images.length} ảnh.\n` +
+        'Chọn loại giày (mỗi loại có ảnh mẫu và chuyển động riêng), sau đó chọn tài khoản Flow.\n' +
+        'Bot ghép giày vào ảnh mẫu thành ảnh 9:16 và quét ảnh chi tiết ra content & hashtag.\n' +
+        '💡 Gửi 1 ảnh kèm content (chú thích ảnh hoặc tin nhắn chữ) thì bot tạo video thẳng từ ảnh đó.',
+    keyboard: Markup.inlineKeyboard(rows)
   };
 }
 
-shoe.start((ctx) => {
-  const labels = shoeLabels();
-  return ctx.reply(
-    '👟👗 Group tạo video Giày và Áo quần (người mẫu ngắm giày, hoặc tạo dáng khoe đồ).\n\n' +
-    `1. Gửi ảnh theo đúng thứ tự (album hoặc từng ảnh):\n${labels.map((l, i) => `   Ảnh ${i + 1}: ${l}${i === labels.length - 1 ? ' (không bắt buộc)' : ''}`).join('\n')}\n` +
-    '2. Chọn loại 👟 Giày hoặc 👗 Áo quần (để prompt + chữ slogan đúng nội dung), chọn 6s hoặc 8s, bấm Bắt đầu và chọn tài khoản.\n' +
-    '3. Bot cho AI quét ảnh, điền prompt, tự bấm Sản xuất rồi gửi ảnh cảnh để bạn duyệt. Ưng thì bấm 🎬 Tạo video.\n' +
-    '4. Video xong bot tự lấy bản 1080p, che dấu ✦, nối sau đoạn intro, gắn chữ slogan + logo Camé House rồi gửi 1 video hoàn chỉnh kèm content và thông số.'
-  );
+shoe.start((ctx) => ctx.reply(
+  '👠🥿👟 Group tạo video Giày.\n\n' +
+  `1. Gửi ảnh theo đúng thứ tự (album hoặc từng ảnh):\n${SH_LABELS.map((l, i) => `   Ảnh ${i + 1}: ${l}${i ? ' (không bắt buộc, không gửi thì quét ảnh sản phẩm)' : ''}`).join('\n')}\n` +
+  `2. Chọn loại: ${Object.values(SHOE_CATEGORIES).join(' • ')} rồi chọn tài khoản (applet Ghép Sản Phẩm).\n` +
+  '3. Bot ghép giày vào ảnh mẫu của loại đó (ảnh 9:16), quét ảnh chi tiết ra content & hashtag rồi gửi về.\n' +
+  '4. Bấm 🎬 Tạo video và chọn tài khoản tạo video (FLOW_VIDEO_URL / FLOW_VIDEO__N): bot tạo video từ ảnh 9:16 theo chuyển động\n' +
+  '   của loại giày, lấy bản 1080p, che dấu ✦, gắn logo nhỏ góc trên + thẻ slogan vài giây đầu rồi gửi video hoàn chỉnh.\n\n' +
+  '⚡ Có sẵn ảnh 9:16: gửi 1 ảnh kèm content (chú thích ảnh, hoặc tin nhắn chữ ngay sau ảnh) -> chọn loại -> chọn tài khoản\n' +
+  '   tạo video: bot bỏ bước ghép ảnh, dùng thẳng ảnh đó làm khung đầu và content đó làm caption.'
+));
+
+// Ảnh gửi dạng photo bị Telegram nén (tối đa 1280px); gửi dạng file thì giữ nguyên ảnh gốc như lúc làm tay
+shoe.on('photo', (ctx) => addShoeImage(ctx, ctx.message.photo[ctx.message.photo.length - 1].file_id, '.jpg'));
+shoe.on('document', async (ctx, next) => {
+  const doc = ctx.message.document;
+  if (!/^image\//i.test(doc?.mime_type || '')) return next();
+  if (doc.file_size > 20 * 1024 * 1024) return ctx.reply('⚠️ File ảnh lớn hơn 20MB, Telegram không cho bot tải. Gửi ảnh nhỏ hơn nhé.');
+  const ext = (path.extname(doc.file_name || '') || `.${doc.mime_type.split('/')[1] || 'jpg'}`).toLowerCase();
+  return addShoeImage(ctx, doc.file_id, ext);
 });
 
-shoe.on('photo', async (ctx) => {
+async function addShoeImage(ctx, fileId, ext) {
   const chatId = ctx.chat.id;
-  if (shoeSessions.has(chatId)) return ctx.reply('⚠️ Đang có một video chưa xong. Bấm Hủy / Đóng phiên ở tin trước rồi gửi ảnh mới.');
   let draft = shoeDrafts.get(chatId);
   if (!draft) {
-    draft = { images: [], pendingDownloads: 0, menuTimer: null, category: SHOE_DEFAULT_CATEGORY, duration: SHOE_DEFAULT_DURATION, promptMode: 'bot' };
+    draft = { images: [], pendingDownloads: 0, menuTimer: null, category: SHOE_DEFAULT_CATEGORY };
     shoeDrafts.set(chatId, draft);
   }
-  if (draft.images.length + draft.pendingDownloads >= 3) {
-    return ctx.reply(`⚠️ Mỗi video nhận tối đa ${shoeMax(draft.category)} ảnh (${shoeLabels(draft.category).join(', ')}). Bấm ❌ Hủy để gửi bộ ảnh mới.`);
+  if (draft.images.length + draft.pendingDownloads >= SH_LABELS.length) {
+    return ctx.reply(`⚠️ Mỗi video nhận tối đa ${SH_LABELS.length} ảnh (${SH_LABELS.join(', ')}). Bấm ❌ Hủy để gửi bộ ảnh mới.`);
   }
   draft.pendingDownloads++;
   clearTimeout(draft.menuTimer);
   try {
-    const best = ctx.message.photo[ctx.message.photo.length - 1];
-    const dest = path.join(DOWNLOAD_DIR, `shoe_${chatId}_${Date.now()}_${ctx.message.message_id}.jpg`);
-    await downloadTelegramPhoto(ctx, best.file_id, dest);
+    const dest = path.join(DOWNLOAD_DIR, `shoe_${chatId}_${Date.now()}_${ctx.message.message_id}${ext}`);
+    await downloadTelegramPhoto(ctx, fileId, dest);
     draft.images.push({ messageId: ctx.message.message_id, path: dest });
+    const note = ctx.message.caption?.trim();
+    if (note) draft.content = [draft.content, note].filter(Boolean).join('\n');
   } catch (err) {
-    console.error('Lỗi nhận ảnh Giày và Áo quần:', hideToken(err.message));
+    console.error('Lỗi nhận ảnh Giày:', hideToken(err.message));
     ctx.reply(`❌ Không tải được ảnh từ Telegram sau 4 lần thử, gửi lại ảnh này giúp mình: ${hideToken(err.message)}`);
   } finally {
     draft.pendingDownloads--;
@@ -4147,34 +4151,62 @@ shoe.on('photo', async (ctx) => {
     const menu = shoeMenu(draft);
     await ctx.reply(menu.caption, menu.keyboard).catch(() => {});
   }, 1500);
-});
+}
 
-shoe.action(/^sh_cat:(shoe|fashion)$/, async (ctx) => {
+shoe.action(/^sh_cat:(\w+)$/, async (ctx) => {
   const draft = shoeDrafts.get(ctx.chat.id);
   if (!draft) return ctx.answerCbQuery('Không có tác vụ nào đang chờ. Hãy gửi ảnh mới!');
+  if (!SHOE_CATEGORIES[ctx.match[1]]) return ctx.answerCbQuery('Loại giày này không còn, gửi ảnh mới nhé.', { show_alert: true });
+  if (draft.pendingDownloads > 0) return ctx.answerCbQuery('Đang nhận ảnh, đợi chút...');
+  if (!draft.images.length) return ctx.answerCbQuery('Cần ít nhất 1 ảnh sản phẩm.', { show_alert: true });
   draft.category = ctx.match[1];
-  await ctx.answerCbQuery(SHOE_CATEGORIES[draft.category]).catch(() => {});
-  const menu = shoeMenu(draft);
-  await ctx.editMessageText(menu.caption, menu.keyboard).catch(() => {});
+  if (shoeDirect(draft)) return startShoeDirect(ctx, draft);
+  const model = shoeModelImage(draft.category);
+  if (!model || !fs.existsSync(model)) return ctx.answerCbQuery(`Không thấy ảnh mẫu của loại này (shoe_presets.json: modelImage): ${model}`, { show_alert: true });
+  if (!listShoeAccounts().length) {
+    return ctx.answerCbQuery('Chưa có link applet Ghép Sản Phẩm trong .env (FLOW_TOOL_5_URL / FLOW_TOOL_5__N)', { show_alert: true });
+  }
+  await ctx.answerCbQuery(shoeLabel(draft.category)).catch(() => {});
+  await showShoeChooser(ctx, draft);
 });
 
-shoe.action(/^sh_dur:(6|8)$/, async (ctx) => {
+// Content gửi bằng tin nhắn chữ sau ảnh (trước khi chọn loại) -> ghi vào bộ ảnh đang chờ và hiện lại menu
+shoe.on('text', async (ctx, next) => {
   const draft = shoeDrafts.get(ctx.chat.id);
-  if (!draft) return ctx.answerCbQuery('Không có tác vụ nào đang chờ. Hãy gửi ảnh mới!');
-  draft.duration = ctx.match[1];
-  await ctx.answerCbQuery(`${draft.duration} giây`).catch(() => {});
+  const f = shoeFinished.get(ctx.chat.id);
+  const text = ctx.message.text.trim();
+  if (!draft || draft.claimed || f?.awaitingLink || f?.awaitingTime || !text || text.startsWith('/')) return next();
+  draft.content = [draft.content, text].filter(Boolean).join('\n');
+  if (!draft.view) return; // menu chưa hiện: timer sau ảnh cuối sẽ hiện menu đúng chế độ
+  draft.view = 'menu';
   const menu = shoeMenu(draft);
-  await ctx.editMessageText(menu.caption, menu.keyboard).catch(() => {});
+  await ctx.reply(`📝 Đã nhận content.\n\n${menu.caption}`, menu.keyboard).catch(() => {});
 });
 
-shoe.action(/^sh_pmode:(bot|auto)$/, async (ctx) => {
-  const draft = shoeDrafts.get(ctx.chat.id);
-  if (!draft) return ctx.answerCbQuery('Không có tác vụ nào đang chờ. Hãy gửi ảnh mới!');
-  draft.promptMode = ctx.match[1];
-  await ctx.answerCbQuery(SH_PROMPT_MODES[draft.promptMode]).catch(() => {});
-  const menu = shoeMenu(draft);
-  await ctx.editMessageText(menu.caption, menu.keyboard).catch(() => {});
-});
+// Chế độ 1 ảnh + content: không mở applet, chuyển thẳng sang bước tạo video với chính ảnh đó
+async function startShoeDirect(ctx, draft) {
+  const chatId = ctx.chat.id;
+  const imagePath = draft.images[0].path;
+  if (!fs.existsSync(imagePath)) return ctx.answerCbQuery('Ảnh đã bị xóa khỏi máy. Gửi ảnh mới nhé.', { show_alert: true }).catch(() => {});
+  const quick = shoeQuickOnly(draft.category);
+  if (!quick && !listVideoAccounts().length) {
+    return ctx.answerCbQuery('Chưa có tài khoản tạo video trong .env (FLOW_VIDEO_URL / FLOW_VIDEO__N = link project Flow)', { show_alert: true }).catch(() => {});
+  }
+  if (!claimDraft(shoeDrafts, chatId, draft)) return ctx.answerCbQuery('Tác vụ này đã được bắt đầu rồi.').catch(() => {});
+  await ctx.answerCbQuery(shoeLabel(draft.category)).catch(() => {});
+  clearTimeout(draft.menuTimer);
+  shoeFinished.delete(chatId);
+  // Ảnh mới thay cho ảnh 9:16 đang chờ: đóng Chrome của applet cũ để nhả hàng đợi
+  await endShoeSession(chatId);
+  const vd = {
+    imagePath, caption: draft.content.trim(), overlays: null, category: draft.category,
+    imagePaths: [imagePath], direct: true, view: 'ask', accounts: null
+  };
+  shoeVideoDrafts.set(chatId, vd);
+  console.log(`⚡ [Giày • ${draft.category}] 1 ảnh + content: tạo video thẳng từ ${imagePath}`);
+  if (quick) return ctx.editMessageText(shoeVideoAskText(vd), shoeVideoAskKeyboard(vd)).catch(() => {});
+  await showShoeVideoChooser(ctx, vd);
+}
 
 shoe.action('sh_cancel', async (ctx) => {
   clearTimeout(shoeDrafts.get(ctx.chat.id)?.menuTimer);
@@ -4183,25 +4215,16 @@ shoe.action('sh_cancel', async (ctx) => {
   await ctx.editMessageText('❌ Đã hủy. Gửi ảnh mới bất kỳ lúc nào.').catch(() => {});
 });
 
-function shoeReady(ctx, draft) {
-  if (!draft) return ctx.answerCbQuery('Không có tác vụ nào đang chờ. Hãy gửi ảnh mới!').then(() => false);
-  if (draft.pendingDownloads > 0) return ctx.answerCbQuery('Đang nhận ảnh, đợi chút...').then(() => false);
-  const cat = draft.category;
-  if (draft.images.length < shoeMin(cat)) {
-    return ctx.answerCbQuery(`Cần ít nhất ${shoeMin(cat)} ảnh (${shoeLabels(cat).slice(0, shoeMin(cat)).join(', ')}). Mới có ${draft.images.length}.`, { show_alert: true }).then(() => false);
-  }
-  return Promise.resolve(true);
-}
-
 function shoeChooser(draft) {
   const list = draft.accounts?.list || listShoeAccounts().map((acc) => ({ ...acc, credits: lastCredits.get(acc.dir) }));
   const loading = draft.accounts?.status !== 'ok';
   const rows = list.map((acc) => [Markup.button.callback(
-    `${acc.id}. ${accountName(acc)} — ${mevabeCreditText(acc, { short: true })}${expiryLabel(acc, { short: true })}`, `sh_acc:${acc.id}`)]);
+    `${acc.id === draft.failedId ? '⚠️ ' : ''}${acc.id}. ${accountName(acc)} — ${mevabeCreditText(acc, { short: true })}${expiryLabel(acc, { short: true })}`, `sh_acc:${acc.id}`)]);
   rows.push([Markup.button.callback('🔄 Cập nhật credit', 'sh_credits'), Markup.button.callback('🔙 Quay lại', 'sh_back')]);
   const lines = list.map((acc) => `${acc.id}. ${escapeMd(accountName(acc))}\n     ${mevabeCreditText(acc)}${expiryLabel(acc)}`);
   return {
-    caption: `👤 *CHỌN TÀI KHOẢN GOOGLE FLOW (GIÀY VÀ ÁO QUẦN)*${loading ? '\n⏳ đang cập nhật credit...' : ''}\n\n${lines.join('\n')}`,
+    caption: `👤 *CHỌN TÀI KHOẢN GHÉP ẢNH* — ${escapeMd(shoeLabel(draft.category))}${loading ? '\n⏳ đang cập nhật credit...' : ''}` +
+      `${draft.failedId ? `\n⚠️ Tài khoản ${draft.failedId} vừa lỗi, nên chọn tài khoản khác.` : ''}\n\n${lines.join('\n')}`,
     keyboard: Markup.inlineKeyboard(rows)
   };
 }
@@ -4219,20 +4242,6 @@ async function showShoeChooser(ctx, draft, { force = false } = {}) {
   const view = shoeChooser(draft);
   await ctx.telegram.editMessageText(chatId, messageId, undefined, view.caption, { parse_mode: 'Markdown', ...view.keyboard }).catch(() => {});
 }
-
-shoe.action('sh_start', async (ctx) => {
-  const draft = shoeDrafts.get(ctx.chat.id);
-  if (!await shoeReady(ctx, draft)) return;
-  const model = shoeModelImage(draft.category);
-  if (model && !fs.existsSync(model)) return ctx.answerCbQuery(`Không thấy ảnh mẫu (SHOE_MODEL_IMAGE / FASHION5_MODEL_IMAGE): ${model}`, { show_alert: true });
-  const intro = shoeIntroFor(draft.category);
-  if (!fs.existsSync(intro)) return ctx.answerCbQuery(`Không thấy video mở đầu (SHOE_INTRO_VIDEO / FASHION5_SOURCE_VIDEO): ${intro}`, { show_alert: true });
-  if (!listShoeAccounts().length) {
-    return ctx.answerCbQuery('Chưa có link Flow Giày và Áo quần trong .env (FLOW_TOOL_5_URL / FLOW_TOOL_5__N)', { show_alert: true });
-  }
-  await ctx.answerCbQuery().catch(() => {});
-  await showShoeChooser(ctx, draft);
-});
 
 shoe.action('sh_credits', async (ctx) => {
   const draft = shoeDrafts.get(ctx.chat.id);
@@ -4253,89 +4262,107 @@ shoe.action('sh_back', async (ctx) => {
 
 shoe.action(/^sh_acc:(\d+)$/, async (ctx) => {
   const draft = shoeDrafts.get(ctx.chat.id);
-  if (!await shoeReady(ctx, draft)) return;
+  if (!draft) return ctx.answerCbQuery('Không có tác vụ nào đang chờ. Hãy gửi ảnh mới!');
+  if (!draft.images.length || draft.pendingDownloads > 0) return ctx.answerCbQuery('Đang nhận ảnh, đợi chút...');
   const account = listShoeAccounts().find((a) => a.id === ctx.match[1]);
-  if (!account) return ctx.answerCbQuery('Tài khoản này không còn link Flow Giày và Áo quần.', { show_alert: true });
+  if (!account) return ctx.answerCbQuery('Tài khoản này không còn link applet Ghép Sản Phẩm.', { show_alert: true });
   account.credits = draft.accounts?.list?.find((a) => a.id === account.id)?.credits || lastCredits.get(account.dir);
   const chatId = ctx.chat.id;
   if (!claimDraft(shoeDrafts, chatId, draft)) return ctx.answerCbQuery('Tác vụ này đã được bắt đầu rồi.').catch(() => {});
   await ctx.answerCbQuery('Đã kích hoạt!').catch(() => {});
   clearTimeout(draft.menuTimer);
   shoeFinished.delete(chatId);
-  const queued = isProcessing ? '\n⏳ Bot đang chạy tác vụ khác, video này sẽ chạy ngay sau khi xong.' : '';
+  // Bộ ảnh mới thay cho ảnh 9:16 đang chờ: đóng Chrome của ảnh cũ để nhả hàng đợi
+  shoeVideoDrafts.delete(chatId);
+  await endShoeSession(chatId);
+  const queued = isProcessing ? '\n⏳ Bot đang chạy tác vụ khác, việc này sẽ chạy ngay sau khi xong.' : '';
   await ctx.editMessageText(
-    `🚀 BẮT ĐẦU VIDEO GIÀY VÀ ÁO QUẦN\n👤 ${accountName(account)}\n${shoeOptionsText(draft)}\n` +
-    `📥 Bot tải ${draft.images.length} ảnh lên Flow, cho AI quét ảnh rồi tự Sản xuất ảnh cảnh để bạn duyệt.${queued}`
+    `🚀 BẮT ĐẦU ${shoeLabel(draft.category)}\n👤 ${accountName(account)}\n` +
+    `📥 Bot tải ảnh mẫu + ${draft.images.length} ảnh của bạn lên applet, tạo ảnh 9:16 và quét content.${queued}`
   ).catch(() => {});
   queue.push({
-    kind: 'shoe', ctx, account, category: draft.category, duration: draft.duration, promptMode: draft.promptMode,
-    imagePaths: draft.images.sort((a, b) => a.messageId - b.messageId).map((i) => i.path).slice(0, shoeMax(draft.category))
+    kind: 'shoe', ctx, account, category: draft.category,
+    imagePaths: draft.images.sort((a, b) => a.messageId - b.messageId).map((i) => i.path).slice(0, SH_LABELS.length)
   });
   processQueue();
 });
 
-function shoeReviewKeyboard() {
+function shoeErrorKeyboard() {
   return Markup.inlineKeyboard([
-    [Markup.button.callback('🎬 Sản xuất (tạo ảnh cảnh)', 'sh_produce')],
-    [Markup.button.callback('🔄 AI quét lại', 'sh_rescan'), Markup.button.callback('🛑 Đóng phiên', 'sh_close')]
+    [Markup.button.callback('🔁 Làm lại bằng tài khoản khác', 'sh_switch')],
+    [Markup.button.callback('❌ Bỏ qua', 'sh_rcancel')]
   ]);
 }
 
-function shoeScenesKeyboard() {
-  return Markup.inlineKeyboard([
-    [Markup.button.callback('🎬 Tạo video', 'sh_create')],
-    [Markup.button.callback('🔄 Tạo lại cảnh', 'sh_produce')],
-    [Markup.button.callback('🛑 Hủy', 'sh_close')]
-  ]);
-}
+shoe.action('sh_switch', async (ctx) => {
+  const chatId = ctx.chat.id;
+  const retry = shoeRetry.get(chatId);
+  if (!retry) return ctx.answerCbQuery('Không còn bộ ảnh để làm lại. Gửi ảnh mới nhé.', { show_alert: true }).catch(() => {});
+  if (shoeDrafts.has(chatId)) return ctx.answerCbQuery('Đang có bộ ảnh mới chờ chọn tài khoản.', { show_alert: true }).catch(() => {});
+  const { job, failedId } = retry;
+  const images = job.imagePaths.filter((p) => fs.existsSync(p));
+  shoeRetry.delete(chatId);
+  if (!images.length) return ctx.answerCbQuery('Ảnh gốc đã bị xóa khỏi máy. Gửi ảnh mới nhé.', { show_alert: true }).catch(() => {});
+  await ctx.answerCbQuery('Chọn tài khoản khác...').catch(() => {});
+  const draft = {
+    images: images.map((p, i) => ({ messageId: i, path: p })), pendingDownloads: 0, menuTimer: null,
+    category: job.category, failedId
+  };
+  shoeDrafts.set(chatId, draft);
+  await showShoeChooser(ctx, draft);
+});
 
-async function sendShoeScan(ctx, result) {
-  if (result.screenshotPath && fs.existsSync(result.screenshotPath)) {
-    await ctx.replyWithPhoto({ source: result.screenshotPath }, { caption: '📸 Flow sau khi AI quét ảnh' }).catch(() => {});
-  }
-  const infoLen = String(result.productInfo || '').length;
-  await ctx.reply(
-    `🔎 AI QUÉT ẢNH XONG — 🏷️ ${result.productType || '(chưa rõ loại)'} • mô tả ${infoLen ? `${infoLen} ký tự` : 'trống'}` +
-    (result.incomplete ? '\n⚠️ Flow có thể chưa quét xong hẳn, nên bấm "AI quét lại".' : '')
-  ).catch(() => {});
-}
+shoe.action('sh_rcancel', async (ctx) => {
+  shoeRetry.delete(ctx.chat.id);
+  await ctx.answerCbQuery('Đã bỏ qua.').catch(() => {});
+  await ctx.editMessageText('⏭️ Đã bỏ qua. Gửi ảnh mới để làm sản phẩm khác.').catch(() => {});
+});
 
 async function runShoeJob(item) {
-  const { ctx, account, category, duration, promptMode, imagePaths } = item;
-  let keep = false;
+  const { ctx, account, category, imagePaths } = item;
+  let r;
   try {
     activeProfileDir = account.dir;
     await waitCreditsIdle();
-    console.log(`⏳ [Giày và Áo quần • ${category}] Tài khoản ${account.id}: tải ảnh lên Flow 5 và AI quét ảnh...`);
-    const result = await startShoe(imagePaths, {
-      category, duration, promptMode, userDataDir: account.dir, flowUrl: account.flowUrl, onProgress: progressNotifier(ctx)
-    });
-    if (!result.success) {
-      await ctx.reply(`⚠️ ${String(result.message).slice(0, 3500)}`);
-      if (result.screenshotPath && fs.existsSync(result.screenshotPath)) {
-        await ctx.replyWithPhoto({ source: result.screenshotPath }, { caption: '📸 Trạng thái lúc lỗi' }).catch(() => {});
-      }
-      return;
-    }
-    const chatId = ctx.chat.id;
-    const s = { ctx, session: result.session, busy: true, timer: null, job: item, dance: result.dance, scan: result };
-    shoeSessions.set(chatId, s);
-    keep = true;
-    await sendShoeScan(ctx, result);
-    try {
-      await shoeProduce(s);
-    } catch (e) {
-      console.error('Lỗi tự Sản xuất Giày và Áo quần:', hideToken(String(e?.stack || e)));
-      await ctx.reply(`❌ Lỗi khi tạo ảnh cảnh: ${String(e.message).slice(0, 1000)}`, shoeReviewKeyboard()).catch(() => {});
-    } finally {
-      s.busy = false;
-      if (shoeSessions.get(chatId) === s) touchShoeSession(chatId);
+    shoeRetry.set(ctx.chat.id, { job: item, failedId: account.id });
+    console.log(`⏳ [Giày • ${category}] Tài khoản ${account.id}: ghép giày vào ảnh mẫu + quét chi tiết...`);
+    r = await makeShoeImage(imagePaths, { category, userDataDir: account.dir, flowUrl: account.flowUrl, onProgress: progressNotifier(ctx), keepOpen: true });
+    if (r.success && r.session) {
+      shoeSessions.set(ctx.chat.id, { session: r.session, ctx, busy: false, timer: null });
+      touchShoeSession(ctx.chat.id);
     }
   } catch (error) {
-    console.error('Lỗi tác vụ Giày và Áo quần:', error);
-    await ctx.reply(`❌ Có lỗi xảy ra: ${String(error.message).slice(0, 1000)}`).catch(() => {});
+    r = { success: false, message: `Lỗi: ${error.message}` };
   } finally {
-    if (!keep) releaseQueue();
+    // Lỗi -> applet đã đóng trong makeShoeImage, nhả hàng đợi. Thành công -> phiên giữ hàng đợi tới khi endShoeSession
+    if (!shoeSessions.has(ctx.chat.id)) releaseQueue();
+  }
+  try {
+    if (!r.success) {
+      await ctx.reply(`⚠️ ${String(r.message).slice(0, 3500)}`).catch(() => {});
+      if (r.screenshotPath && fs.existsSync(r.screenshotPath)) {
+        await ctx.replyWithPhoto({ source: r.screenshotPath }, { caption: '📸 Trạng thái lúc lỗi' }).catch(() => {});
+      }
+      await ctx.reply('Bạn muốn làm gì tiếp?', shoeErrorKeyboard()).catch(() => {});
+      return;
+    }
+    shoeRetry.delete(ctx.chat.id);
+    // Ảnh gửi dạng file để Telegram không nén
+    await ctx.replyWithDocument({ source: r.imagePath }, { caption: `${shoeLabel(category)} • ảnh 9:16` }).catch(() => {});
+    if (r.postText) await ctx.reply(r.postText.slice(0, 4096)).catch(() => {});
+    else if (r.scanError) await ctx.reply(`⚠️ Chưa quét được content & hashtag: ${String(r.scanError).slice(0, 500)}`).catch(() => {});
+    // Ưu tiên chữ applet trả riêng (overlays); chưa có thì rút gọn từ câu mở đầu + điểm nổi bật đã quét
+    const overlays = r.content?.overlays?.length ? r.content.overlays : captionsFromScan(r.content);
+    if (overlays.length) {
+      await ctx.reply(`🔤 Chữ giới thiệu trên video (theo cảnh):\n${overlays.map((o, i) => `${i + 1}. ${[o.head, o.sub].filter(Boolean).join(' – ')}`).join('\n')}`).catch(() => {});
+    }
+    console.log(`✅ [Giày • ${category}] Đã gửi ảnh 9:16 + content${overlays.length ? ` + ${overlays.length} cụm chữ` : ''}`);
+    const vd = { imagePath: r.imagePath, caption: r.postText || '', overlays, category, imagePaths, imageAccountId: account.id, view: 'ask', accounts: null };
+    shoeVideoDrafts.set(ctx.chat.id, vd);
+    await ctx.reply(shoeVideoAskText(vd), shoeVideoAskKeyboard(vd)).catch(() => {});
+  } catch (error) {
+    console.error('Lỗi gửi ảnh Giày:', hideToken(String(error?.stack || error)));
+    await ctx.reply(`❌ Lỗi khi gửi ảnh: ${String(error.message).slice(0, 1000)}`).catch(() => {});
   }
 }
 
@@ -4345,11 +4372,12 @@ function touchShoeSession(chatId) {
   clearTimeout(s.timer);
   s.timer = setTimeout(() => {
     if (shoeSessions.get(chatId) !== s || s.busy) return;
-    s.ctx.reply(`⌛ Quá ${SESSION_IDLE_MS / 60000} phút không thao tác, bot đã đóng Flow Giày và Áo quần. Gửi ảnh mới để làm lại.`).catch(() => {});
+    console.log(`⌛ [Giày] Quá ${SHOE_SESSION_IDLE_MS / 60000} phút không thao tác, đóng Chrome của applet`);
     endShoeSession(chatId);
-  }, SESSION_IDLE_MS);
+  }, SHOE_SESSION_IDLE_MS);
 }
 
+// Đóng Chrome của applet (nếu còn) và nhả hàng đợi
 async function endShoeSession(chatId) {
   const s = shoeSessions.get(chatId);
   if (!s) return;
@@ -4359,144 +4387,409 @@ async function endShoeSession(chatId) {
   releaseQueue();
 }
 
-function shoeAction(ctx, label, work) {
-  const chatId = ctx.chat.id;
-  const s = shoeSessions.get(chatId);
-  if (!s) return ctx.answerCbQuery('Phiên đã đóng. Gửi ảnh mới để làm lại.', { show_alert: true }).catch(() => {});
-  if (s.busy) return ctx.answerCbQuery('Bot đang xử lý, đợi chút nhé...').catch(() => {});
-  s.busy = true;
-  clearTimeout(s.timer);
-  ctx.answerCbQuery(label).catch(() => {});
-  ctx.editMessageReplyMarkup(undefined).catch(() => {});
-  work(s).catch(async (e) => {
-    console.error('Lỗi phiên Giày và Áo quần:', hideToken(String(e?.stack || e)));
-    await s.ctx.reply(`❌ Lỗi: ${String(e.message).slice(0, 1000)}`).catch(() => {});
-  }).finally(() => {
-    s.busy = false;
-    if (shoeSessions.get(chatId) === s) touchShoeSession(chatId);
-  });
+// ===== Bước tạo video từ ảnh 9:16 trên trang project Flow (FLOW_VIDEO_URL / FLOW_VIDEO__N) =====
+const shoeVideoDrafts = new Map(); // chatId -> { imagePath, caption, category, imagePaths, imageAccountId, view, accounts, failedId }
+
+// Loại quickOnly (🎞️ Video 0 credit): video do bot tự lia/zoom trên ảnh đã ghép, không dùng Flow tạo video
+const shoeQuickOnly = (category) => !!SHOE_PRESETS[category]?.quickOnly;
+const shoeVideoAskText = (vd) => {
+  const src = vd.direct ? 'ảnh bạn gửi' : 'ảnh 9:16 vừa ghép';
+  return (shoeQuickOnly(vd.category)
+    ? `🎞️ TẠO VIDEO 0 CREDIT ${shoeSeconds(vd.category)}s từ ${src}?\n` +
+      'Bot tự lia/zoom 4 cảnh trên ảnh này (không tốn credit Flow, khoảng 1–2 phút) rồi hậu kỳ.\n'
+    : `🎬 TẠO VIDEO ${shoeLabel(vd.category)} ${shoeSeconds(vd.category)}s từ ${src}?\n`) +
+    (vd.direct ? '' : 'Ảnh chưa ưng thì bấm 🔄 Tạo lại ảnh (ghép lại với cùng ảnh, giữ nguyên content).');
+};
+
+function shoeVideoAskKeyboard(vd) {
+  const go = shoeQuickOnly(vd?.category)
+    ? Markup.button.callback('🎞️ Tạo video 0 credit', 'sh_vquick')
+    : Markup.button.callback('🎬 Tạo video', 'sh_vgo');
+  return Markup.inlineKeyboard([
+    vd?.direct ? [go] : [go, Markup.button.callback('🔄 Tạo lại ảnh', 'sh_regen')],
+    [Markup.button.callback('❌ Không tạo video', 'sh_vcancel')]
+  ]);
 }
 
-shoe.action('sh_rescan', (ctx) => shoeAction(ctx, 'AI đang quét lại...', async (s) => {
-  const r = await s.session.rescan();
-  if (!r.success) return s.ctx.reply(`⚠️ ${String(r.message).slice(0, 3500)}`, shoeReviewKeyboard());
-  s.dance = r.dance;
-  s.scan = r;
-  await sendShoeScan(s.ctx, r);
-  await s.ctx.reply(`${shoeOptionsText(s.job)}\n⏸️ Chưa bấm Sản xuất.`, shoeReviewKeyboard());
-}));
-
-shoe.action('sh_close', async (ctx) => {
-  const s = shoeSessions.get(ctx.chat.id);
-  if (s?.busy) return ctx.answerCbQuery('Bot đang xử lý, đợi chút nhé...').catch(() => {});
-  await ctx.answerCbQuery('Đã đóng phiên.').catch(() => {});
-  await ctx.editMessageReplyMarkup(undefined).catch(() => {});
-  await endShoeSession(ctx.chat.id);
-  await ctx.reply('🛑 Đã đóng Flow Giày và Áo quần. Gửi ảnh mới để làm video khác.').catch(() => {});
-});
-
-shoe.action('sh_produce', (ctx) => shoeAction(ctx, 'Đang tạo ảnh cảnh...', (s) => shoeProduce(s)));
-
-async function shoeProduce(s) {
-  await s.ctx.reply('🎬 Đang bấm SẢN XUẤT để Flow tạo ảnh cảnh (vài phút)... Xong bot sẽ gửi ảnh để bạn xem trước.');
-  const r = await s.session.produceScenes({ onProgress: progressNotifier(s.ctx) });
-  if (!r.success) {
-    await s.ctx.reply(`⚠️ ${String(r.message).slice(0, 3500)}`);
-    if (r.screenshotPath && fs.existsSync(r.screenshotPath)) {
-      await s.ctx.replyWithPhoto({ source: r.screenshotPath }, { caption: '📸 Trạng thái lúc lỗi' }).catch(() => {});
-    }
-    if (s.session.isClosed()) return endShoeSession(s.ctx.chat.id);
-    await s.ctx.reply('Bạn muốn làm gì tiếp?', r.clicked ? shoeScenesKeyboard() : shoeReviewKeyboard());
+// 🎞️ Video 0 credit (loại quickOnly): không dùng Flow, bot tự lia/zoom trên chính ảnh 9:16 vừa ghép (4 cảnh quickShots
+// của preset) rồi hậu kỳ như video Flow (logo, chữ theo cảnh hoặc thẻ slogan, nhạc). Không cần Chrome nên không xếp hàng.
+shoe.action('sh_vquick', async (ctx) => {
+  const chatId = ctx.chat.id;
+  const vd = shoeVideoDrafts.get(chatId);
+  if (!vd || !fs.existsSync(vd.imagePath)) return ctx.answerCbQuery('Không còn ảnh 9:16. Gửi ảnh mới để làm lại.', { show_alert: true }).catch(() => {});
+  if (!shoeQuickOnly(vd.category)) return ctx.answerCbQuery('Loại giày này tạo video bằng Flow (🎬 Tạo video).', { show_alert: true }).catch(() => {});
+  if (shoeSessions.get(chatId)?.busy) return ctx.answerCbQuery('Đang tạo lại ảnh, đợi chút nhé...').catch(() => {});
+  if (!claimDraft(shoeVideoDrafts, chatId, vd)) return ctx.answerCbQuery('Đã bắt đầu tạo video rồi.').catch(() => {});
+  await ctx.answerCbQuery('Đang dựng video nhanh...').catch(() => {});
+  shoeFinished.delete(chatId);
+  await endShoeSession(chatId);
+  const seconds = shoeSeconds(vd.category);
+  await ctx.editMessageText(`🎞️ VIDEO 0 CREDIT ${seconds}s\n` +
+    '📥 Bot lia/zoom 4 cảnh trên ảnh 9:16 vừa ghép (khoảng 1 phút), rồi hậu kỳ.').catch(() => {});
+  const out = path.join(__dirname, 'results', `quick_${vd.category}_${Date.now()}`, 'video_nhanh.mp4');
+  let q;
+  try {
+    console.log(`⏳ [Giày • video 0 credit] Dựng từ ${vd.imagePath}`);
+    q = await makeQuickVideo(vd.imagePath, out, { shots: SHOE_PRESETS[vd.category]?.quickShots, seconds });
+  } catch (e) {
+    console.error('⚠️ Video 0 credit lỗi:', e.message);
+    await ctx.reply(`⚠️ Dựng video 0 credit lỗi: ${String(e.message).slice(0, 500)}`).catch(() => {});
+    const again = { ...vd, claimed: false, view: 'ask' };
+    shoeVideoDrafts.set(chatId, again);
+    await ctx.reply(shoeVideoAskText(again), shoeVideoAskKeyboard(again)).catch(() => {});
     return;
   }
-  s.scenesReady = true;
-  const imgs = (r.imagePaths || []).filter((p) => fs.existsSync(p));
-  if (imgs.length) {
-    await s.ctx.replyWithPhoto({ source: imgs[0] }, { caption: '🖼️ Ảnh xem trước cảnh (khung đầu của video)' }).catch(() => {});
+  const ok = await shoeDeliver(ctx, q.out, vd.caption, {
+    category: vd.category, overlays: vd.overlays, post: { imagePaths: vd.imagePaths }, quick: { steps: q.steps }
+  });
+  await ctx.reply(ok ? '✅ Xong video 0 credit! Muốn đổi câu slogan khác thì bấm 🎲.' : 'Bạn muốn làm gì tiếp?', shoeFinishedKeyboard()).catch(() => {});
+});
+
+// 🔄 Tạo lại ảnh: còn Chrome của applet thì bấm "Tạo lại" ngay trên đó; đã đóng thì làm lại từ đầu
+// (tải lại ảnh lên applet) bằng cùng tài khoản và cùng bộ ảnh.
+shoe.action('sh_regen', async (ctx) => {
+  const chatId = ctx.chat.id;
+  const vd = shoeVideoDrafts.get(chatId);
+  if (!vd || vd.view !== 'ask') return ctx.answerCbQuery('Không còn ảnh để tạo lại. Gửi ảnh mới nhé.', { show_alert: true }).catch(() => {});
+  if (vd.direct) return ctx.answerCbQuery('Ảnh này do bạn gửi, không ghép trên applet. Gửi ảnh khác nếu muốn đổi.', { show_alert: true }).catch(() => {});
+  const s = shoeSessions.get(chatId);
+  if (s) {
+    if (s.busy) return ctx.answerCbQuery('Đang tạo lại, đợi chút nhé...').catch(() => {});
+    s.busy = true;
+    clearTimeout(s.timer);
+    vd.view = 'regen';
+    await ctx.answerCbQuery('Đang tạo lại ảnh...').catch(() => {});
+    await ctx.editMessageText(`🔄 Đang tạo lại ảnh ${shoeLabel(vd.category)} trên applet (cùng ảnh mẫu, sản phẩm và ghi chú)...`).catch(() => {});
+    let r;
+    try {
+      r = await s.session.regenerate({ onProgress: progressNotifier(ctx) });
+    } catch (e) {
+      r = { success: false, message: `Lỗi: ${e.message}` };
+    } finally {
+      s.busy = false;
+    }
+    if (r.success) {
+      vd.imagePath = r.imagePath;
+      await ctx.replyWithDocument({ source: r.imagePath }, { caption: `${shoeLabel(vd.category)} • ảnh 9:16 (tạo lại)` }).catch(() => {});
+      console.log(`✅ [Giày • ${vd.category}] Đã gửi ảnh 9:16 tạo lại`);
+    } else {
+      await ctx.reply(`⚠️ Tạo lại chưa được: ${String(r.message).slice(0, 3000)}\nẢnh trước vẫn dùng được để tạo video.`).catch(() => {});
+      if (r.screenshotPath && fs.existsSync(r.screenshotPath)) {
+        await ctx.replyWithPhoto({ source: r.screenshotPath }, { caption: '📸 Trạng thái lúc lỗi' }).catch(() => {});
+      }
+      if (r.closed) await endShoeSession(chatId);
+    }
+    if (shoeSessions.get(chatId) === s) touchShoeSession(chatId);
+    if (shoeVideoDrafts.get(chatId) === vd) {
+      vd.view = 'ask';
+      await ctx.reply(shoeVideoAskText(vd), shoeVideoAskKeyboard(vd)).catch(() => {});
+    }
+    return;
   }
-  if (r.promptShotPath && fs.existsSync(r.promptShotPath)) {
-    await s.ctx.replyWithPhoto({ source: r.promptShotPath }, { caption: '📸 Ô nhập prompt tạo video trên Flow' }).catch(() => {});
+  const account = listShoeAccounts().find((a) => a.id === vd.imageAccountId);
+  const images = (vd.imagePaths || []).filter((p) => fs.existsSync(p));
+  if (!account || !images.length) {
+    return ctx.answerCbQuery('Không làm lại được (tài khoản hoặc ảnh gốc không còn). Gửi ảnh mới nhé.', { show_alert: true }).catch(() => {});
   }
-  const promptNote = r.dance
-    ? (r.promptFilled ? `📝 Đã điền prompt ${s.job.category === 'fashion' ? 'tạo dáng khoe đồ' : 'ngắm giày'} vào ô prompt tạo video.` : `⚠️ Chưa điền được prompt: ${r.promptError || 'không thấy ô'}. Bấm Tạo video bot sẽ thử điền lại.`)
-    : '⚡ Flow tự prompt.';
-  await s.ctx.reply(
-    `✅ Đã có ảnh cảnh.\n${promptNote}\n\n${shoeOptionsText(s.job)}\n⏸️ Chưa tạo video. Ưng thì bấm 🎬 Tạo video (bot tự lấy 1080p, nối intro + chữ slogan rồi gửi video hoàn chỉnh).`,
-    shoeScenesKeyboard()
-  );
+  if (!claimDraft(shoeVideoDrafts, chatId, vd)) return ctx.answerCbQuery('Đã bắt đầu rồi.').catch(() => {});
+  await ctx.answerCbQuery('Làm lại từ đầu...').catch(() => {});
+  account.credits = lastCredits.get(account.dir);
+  const queued = isProcessing ? '\n⏳ Bot đang chạy tác vụ khác, việc này sẽ chạy ngay sau khi xong.' : '';
+  await ctx.editMessageText(
+    `🔄 Chrome của applet đã đóng, bot làm lại từ đầu ${shoeLabel(vd.category)}\n👤 ${accountName(account)}\n` +
+    `📥 Tải lại ảnh mẫu + ${images.length} ảnh lên applet, tạo ảnh 9:16 và quét content.${queued}`
+  ).catch(() => {});
+  queue.push({ kind: 'shoe', ctx, account, category: vd.category, imagePaths: images });
+  processQueue();
+});
+
+function shoeVideoChooser(vd) {
+  const list = vd.accounts?.list || listVideoAccounts().map((acc) => ({ ...acc, credits: lastCredits.get(acc.dir) }));
+  const loading = vd.accounts?.status !== 'ok';
+  const rows = list.map((acc) => [Markup.button.callback(
+    `${acc.id === vd.failedId ? '⚠️ ' : ''}${acc.id}. ${accountName(acc)} — ${mevabeCreditText(acc, { short: true })}${expiryLabel(acc, { short: true })}`, `sh_vacc:${acc.id}`)]);
+  rows.push([Markup.button.callback('🔄 Cập nhật credit', 'sh_vcredits'), Markup.button.callback('🔙 Quay lại', 'sh_vback')]);
+  const lines = list.map((acc) => `${acc.id}. ${escapeMd(accountName(acc))}\n     ${mevabeCreditText(acc)}${expiryLabel(acc)}`);
+  return {
+    caption: `👤 *CHỌN TÀI KHOẢN TẠO VIDEO* — ${escapeMd(shoeLabel(vd.category))} ${shoeSeconds(vd.category)}s` +
+      `${loading ? '\n⏳ đang cập nhật credit...' : ''}` +
+      `${vd.failedId ? `\n⚠️ Tài khoản ${vd.failedId} vừa lỗi, nên chọn tài khoản khác.` : ''}\n\n${lines.join('\n')}`,
+    keyboard: Markup.inlineKeyboard(rows)
+  };
+}
+
+async function showShoeVideoChooser(ctx, vd, { force = false } = {}) {
+  vd.view = 'chooser';
+  vd.accounts = { status: 'loading', list: vd.accounts?.list };
+  const first = shoeVideoChooser(vd);
+  await ctx.editMessageText(first.caption, { parse_mode: 'Markdown', ...first.keyboard }).catch(() => {});
+  const chatId = ctx.chat.id;
+  const messageId = ctx.callbackQuery?.message?.message_id;
+  const list = await loadAccounts({ force, list: listVideoAccounts() }).catch(() => null);
+  if (!list || shoeVideoDrafts.get(chatId) !== vd || vd.view !== 'chooser') return;
+  vd.accounts = { status: 'ok', list };
+  const view = shoeVideoChooser(vd);
+  await ctx.telegram.editMessageText(chatId, messageId, undefined, view.caption, { parse_mode: 'Markdown', ...view.keyboard }).catch(() => {});
+}
+
+shoe.action(/^sh_(vgo|vretry)$/, async (ctx) => {
+  const vd = shoeVideoDrafts.get(ctx.chat.id);
+  if (!vd) return ctx.answerCbQuery('Không còn ảnh chờ tạo video. Gửi ảnh mới để làm lại.', { show_alert: true });
+  if (shoeQuickOnly(vd.category)) return ctx.answerCbQuery('Loại 🎞️ Video 0 credit không dùng Flow tạo video, bấm 🎞️ Tạo video 0 credit.', { show_alert: true }).catch(() => {});
+  if (!listVideoAccounts().length) {
+    return ctx.answerCbQuery('Chưa có tài khoản tạo video trong .env (FLOW_VIDEO_URL / FLOW_VIDEO__N = link project Flow)', { show_alert: true });
+  }
+  await ctx.answerCbQuery().catch(() => {});
+  await showShoeVideoChooser(ctx, vd);
+});
+
+shoe.action('sh_vcredits', async (ctx) => {
+  const vd = shoeVideoDrafts.get(ctx.chat.id);
+  if (!vd) return ctx.answerCbQuery('Không còn ảnh chờ tạo video.');
+  if (vd.accounts?.status === 'loading') return ctx.answerCbQuery('Đang kiểm tra credit, đợi chút...');
+  await ctx.answerCbQuery('Đang cập nhật credit...').catch(() => {});
+  await showShoeVideoChooser(ctx, vd, { force: true });
+});
+
+shoe.action('sh_vback', async (ctx) => {
+  const vd = shoeVideoDrafts.get(ctx.chat.id);
+  await ctx.answerCbQuery().catch(() => {});
+  if (!vd) return;
+  vd.view = 'ask';
+  await ctx.editMessageText(shoeVideoAskText(vd), shoeVideoAskKeyboard(vd)).catch(() => {});
+});
+
+shoe.action('sh_vcancel', async (ctx) => {
+  if (shoeSessions.get(ctx.chat.id)?.busy) return ctx.answerCbQuery('Đang tạo lại ảnh, đợi chút nhé...').catch(() => {});
+  shoeVideoDrafts.delete(ctx.chat.id);
+  await endShoeSession(ctx.chat.id);
+  await ctx.answerCbQuery('Đã bỏ qua.').catch(() => {});
+  await ctx.editMessageText('⏭️ Không tạo video. Gửi ảnh mới để làm sản phẩm khác.').catch(() => {});
+});
+
+shoe.action(/^sh_vacc:(\d+)$/, async (ctx) => {
+  const chatId = ctx.chat.id;
+  const vd = shoeVideoDrafts.get(chatId);
+  if (!vd) return ctx.answerCbQuery('Không còn ảnh chờ tạo video. Gửi ảnh mới để làm lại.', { show_alert: true });
+  const account = listVideoAccounts().find((a) => a.id === ctx.match[1]);
+  if (!account) return ctx.answerCbQuery('Tài khoản này không còn link FLOW_VIDEO trong .env.', { show_alert: true });
+  if (shoeSessions.get(chatId)?.busy) return ctx.answerCbQuery('Đang tạo lại ảnh, đợi chút nhé...').catch(() => {});
+  if (!claimDraft(shoeVideoDrafts, chatId, vd)) return ctx.answerCbQuery('Đã bắt đầu tạo video rồi.').catch(() => {});
+  await ctx.answerCbQuery('Đã kích hoạt!').catch(() => {});
+  shoeFinished.delete(chatId);
+  // Đóng Chrome của applet (nhả hàng đợi) trước khi xếp việc tạo video
+  await endShoeSession(chatId);
+  const seconds = shoeSeconds(vd.category);
+  const queued = isProcessing ? '\n⏳ Bot đang chạy tác vụ khác, video này sẽ chạy ngay sau khi xong.' : '';
+  await ctx.editMessageText(
+    `🚀 TẠO VIDEO ${shoeLabel(vd.category)} ${seconds}s\n👤 ${accountName(account)}\n` +
+    `📥 Bot mở project Flow, đặt ${vd.direct ? 'ảnh bạn gửi' : 'ảnh 9:16'} làm khung đầu, điền prompt chuyển động của ${shoeLabel(vd.category)} rồi bấm tạo.${queued}`
+  ).catch(() => {});
+  queue.push({ kind: 'shoeVideo', ctx, account, ...vd, seconds });
+  processQueue();
+});
+
+async function runShoeVideoJob(item) {
+  const { ctx, account, category, seconds, imagePath, caption, imagePaths, overlays, direct } = item;
+  let r;
+  try {
+    activeProfileDir = account.dir;
+    await waitCreditsIdle();
+    console.log(`⏳ [Giày • video ${category} ${seconds}s] Tài khoản ${account.id}: tạo video từ ảnh 9:16...`);
+    const { prompt } = buildShoePresetPrompt(category);
+    // Link tool (…/tool/…) -> applet Omni 1.2 Flash (chạy Chrome ẩn được, 720p, 8s cố định);
+    // link project -> thao tác thẳng trên trang project như cũ (phải mở Chrome có cửa sổ)
+    const viaTool = isToolUrl(account.flowUrl);
+    const run = (model) => (viaTool
+      ? createVideoViaTool({ userDataDir: account.dir, flowUrl: account.flowUrl, imagePath, prompt, onProgress: progressNotifier(ctx) })
+      : createVideoFromImage({
+        userDataDir: account.dir, flowUrl: account.flowUrl, imagePath, prompt, seconds, onProgress: progressNotifier(ctx),
+        try1080p: !only720(account.id), model
+      }));
+    r = await run(VIDEO_MODEL);
+    // Flow chặn (bộ lọc "prominent person") -> thử lại 1 lần bằng mô hình khác, credit lần bị chặn được hoàn
+    if (!viaTool && !r.success && r.blocked && FALLBACK_MODEL && FALLBACK_MODEL !== VIDEO_MODEL) {
+      await ctx.reply(`⚠️ ${r.message}\n🔁 Đang thử lại bằng mô hình ${FALLBACK_MODEL}...`).catch(() => {});
+      r = await run(FALLBACK_MODEL);
+    }
+  } catch (error) {
+    r = { success: false, message: `Lỗi: ${error.message}` };
+  } finally {
+    // Flow đã đóng trong createVideoFromImage -> nhả hàng đợi, hậu kỳ chạy sau
+    releaseQueue();
+  }
+  try {
+    if (!r.success) {
+      await ctx.reply(`⚠️ ${String(r.message).slice(0, 3500)}`).catch(() => {});
+      if (r.screenshotPath && fs.existsSync(r.screenshotPath)) {
+        await ctx.replyWithPhoto({ source: r.screenshotPath }, { caption: '📸 Trạng thái lúc lỗi' }).catch(() => {});
+      }
+      // Cho tạo lại bằng tài khoản khác với chính ảnh 9:16 này
+      if (fs.existsSync(imagePath) && !shoeVideoDrafts.has(ctx.chat.id)) {
+        shoeVideoDrafts.set(ctx.chat.id, { imagePath, caption, overlays, category, imagePaths, direct, view: 'retry', accounts: null, failedId: account.id });
+        await ctx.reply('Bạn muốn làm gì tiếp?', Markup.inlineKeyboard([
+          [Markup.button.callback('🔁 Tạo lại bằng tài khoản khác', 'sh_vretry')],
+          [Markup.button.callback('❌ Không tạo video', 'sh_vcancel')]
+        ])).catch(() => {});
+      }
+      return;
+    }
+    let note = '';
+    if (r.tool) {
+      note = 'Applet tạo video 720p, bot phóng lên 1080x1920 khi hậu kỳ.';
+    } else if (!r.is1080p) {
+      // Chỉ có 720p: gửi thêm file gốc từ Flow, video hoàn chỉnh bot tự phóng lên 1080x1920
+      await ctx.replyWithDocument({ source: r.path }, { caption: '📎 File gốc 720p từ Flow (không lấy được bản 1080p)' }).catch(() => {});
+      note = 'Không lấy được bản 1080p trên Flow, bot tự phóng bản 720p lên 1080x1920.';
+    }
+    const ok = await shoeDeliver(ctx, r.path, caption, { note, category, overlays, post: { imagePaths } });
+    await ctx.reply(ok ? '✅ Xong! Muốn đổi câu slogan khác thì bấm 🎲.' : 'Bạn muốn làm gì tiếp?', shoeFinishedKeyboard()).catch(() => {});
+  } catch (error) {
+    console.error('Lỗi gửi video Giày:', hideToken(String(error?.stack || error)));
+    await ctx.reply(`❌ Lỗi khi hậu kỳ / gửi video: ${String(error.message).slice(0, 1000)}`).catch(() => {});
+  }
 }
 
 // Hậu kỳ + gửi video hoàn chỉnh kèm thông số. Trả true nếu đã gửi.
-async function shoeDeliver(ctx, flowFile, caption, { note = '', category = SHOE_DEFAULT_CATEGORY, post = {} } = {}) {
-  await ctx.reply(`${note ? `ℹ️ ${note}\n` : ''}✨ Đang hậu kỳ: che dấu ✦, nối sau intro, gắn ${SH_TITLE_DESC[category]} + logo (khoảng 30-60 giây)...`).catch(() => {});
+// overlays: chữ giới thiệu theo cảnh từ "Quét chi tiết"; có thì thay thẻ slogan (null/[] → thẻ slogan).
+// quick: { steps } khi là video nhanh 0 credit → không cân màu/che dấu ✦, chữ canh theo cảnh của video nhanh.
+async function shoeDeliver(ctx, flowFile, caption, { note = '', category = SHOE_DEFAULT_CATEGORY, post = {}, overlays = null, quick = null } = {}) {
+  const what = overlays?.length ? 'chữ giới thiệu theo cảnh' : 'thẻ slogan';
+  await ctx.reply(`${note ? `ℹ️ ${note}\n` : ''}✨ Đang hậu kỳ: che dấu ✦, cân màu, gắn logo + ${what}, ghép nhạc (khoảng 30 giây)...`).catch(() => {});
   let r;
   try {
-    r = await postProcessShoe(flowFile, { category });
+    // Mọi loại giày dùng chung hậu kỳ Giày; cân màu theo ảnh mẫu của loại đó; chữ theo cảnh canh theo các bước của preset
+    const p = SHOE_PRESETS[category] || {};
+    const captionSteps = { steps: quick?.steps || p.generic?.steps || p.steps || [], pos: p.captionPos };
+    r = await postProcessShoe(flowFile, { category: 'shoe', slogans: p.slogans, colorRef: shoeModelImage(category), overlays, captionSteps, clean: !!quick });
   } catch (e) {
     console.error('⚠️ Hậu kỳ Giày và Áo quần lỗi:', e.message);
     await ctx.reply(`⚠️ Hậu kỳ lỗi, gửi bản gốc từ Flow: ${String(e.message).slice(0, 500)}`).catch(() => {});
     await sendMevabeVideo(ctx, flowFile, '🎞️ BẢN GỐC TỪ FLOW');
     return false;
   }
-  const videoMsg = await sendMevabeVideo(ctx, r.out, `${SHOE_CATEGORIES[category]} VIDEO HOÀN CHỈNH\n${specsText(r)}`.slice(0, 1000));
+  const videoMsg = await sendMevabeVideo(ctx, r.out, `${shoeLabel(category)} VIDEO HOÀN CHỈNH\n${specsText(r)}`.slice(0, 1000));
   // Làm lại chữ slogan: bản mới thay bản cũ trong group kết quả (cùng object post)
-  await publishResult(post, { label: SHOE_CATEGORIES[category], photos: photosOf(post.imagePaths), messages: [videoMsg], text: caption });
-  shoeFinished.set(ctx.chat.id, { flowFile, caption, category, post });
+  await publishResult(post, { label: shoeLabel(category), photos: photosOf(post.imagePaths), messages: [videoMsg], text: caption });
+  shoeFinished.set(ctx.chat.id, { flowFile, caption, category, post, video: r.out, overlays, quick });
   console.log(`✅ [Giày và Áo quần] Video hoàn chỉnh: ${r.out}`);
   return true;
 }
 
 function shoeFinishedKeyboard() {
   return Markup.inlineKeyboard([
-    [Markup.button.callback('🎲 Làm lại chữ slogan khác (không render lại)', 'sh_retitle')],
+    [Markup.button.callback('📤 Đẩy lên TikTok', 'sh_tt')],
+    [Markup.button.callback('🎲 Đổi câu slogan khác (không tạo lại video)', 'sh_retitle')],
     [Markup.button.callback('✅ Hoàn thành', 'sh_done')]
   ]);
 }
 
-shoe.action('sh_create', (ctx) => shoeAction(ctx, 'Đang tạo video...', async (s) => {
-  const chatId = s.ctx.chat.id;
-  if (!s.scenesReady) return s.ctx.reply('⚠️ Chưa có ảnh cảnh. Bấm Sản xuất trước.', shoeReviewKeyboard());
-  await s.ctx.reply(`🎬 Đã bấm TẠO VIDEO, đang đợi Flow render (thường vài phút, tối đa ${Number(process.env.RENDER_TIMEOUT_MIN) || 20} phút)...`);
-  const r = await s.session.finalize({
-    onProgress: progressNotifier(s.ctx),
-    onScreenshot: (source, caption) => s.ctx.replyWithPhoto({ source }, { caption }).catch(() => {})
-  });
-  if (!r.success) {
-    await s.ctx.reply(`⚠️ ${String(r.message).slice(0, 3500)}`);
-    if (r.screenshotPath && fs.existsSync(r.screenshotPath)) {
-      await s.ctx.replyWithPhoto({ source: r.screenshotPath }, { caption: '📸 Trạng thái lúc lỗi' }).catch(() => {});
-    }
-    if (!r.clicked && !s.session.isClosed()) return s.ctx.reply('Bạn muốn thử lại không?', shoeScenesKeyboard());
-    if (r.clicked) await s.ctx.reply('ℹ️ Flow có thể vẫn đang render video này, bạn có thể vào tab Videos của project để kiểm tra.').catch(() => {});
-    return endShoeSession(chatId);
-  }
-  s.produced = true;
-  const files = r.files || {};
-  const caption = soloCaptionText(files.captionText, r.scan);
-  await s.ctx.reply(caption).catch(() => {});
+// ----- Đẩy video hoàn chỉnh Giày / Áo quần lên TikTok: gửi link sản phẩm (hoặc "bỏ") -> chọn giờ -> đăng -----
+function shoeTimeKeyboard() {
+  return Markup.inlineKeyboard([
+    [Markup.button.callback('🚀 Đăng ngay', 'sh_tw:0')],
+    [Markup.button.callback('⏱️ Sau 30 phút', 'sh_tw:30'), Markup.button.callback('⏱️ Sau 1 giờ', 'sh_tw:60')],
+    [Markup.button.callback('⏱️ Sau 2 giờ', 'sh_tw:120'), Markup.button.callback('⏱️ Sau 4 giờ', 'sh_tw:240')],
+    [Markup.button.callback('✏️ Tự gõ giờ (VD: 20:30 hoặc 25/12 20:30)', 'sh_twc')],
+    [Markup.button.callback('✅ Thôi, Hoàn thành', 'sh_done')]
+  ]);
+}
 
-  await s.ctx.reply('⬆️ Đang lấy bản 1080p của video vừa tạo (khoảng 15-60 giây)...').catch(() => {});
-  const up = await s.session.downloadUpscaled({ indexes: [0], onProgress: progressNotifier(s.ctx) });
-  let flowFile = null;
-  let note = '';
-  if (up.success && up.paths?.length) {
-    flowFile = up.paths[0];
-    if (!up.is1080p) note = 'Tài khoản không nâng được 1080p trên Flow, bot tự phóng lên 1080x1920.';
-  } else if (files.video && fs.existsSync(files.video)) {
-    flowFile = files.video;
-    note = `Không lấy được bản 1080p (${String(up.message || '').slice(0, 200)}), bot dùng video vừa render và tự phóng lên 1080x1920.`;
-  }
-  // Tải xong thì đóng Flow luôn để nhả hàng đợi, hậu kỳ chạy sau
-  await endShoeSession(chatId);
-  if (!flowFile) {
-    if (up.screenshotPath && fs.existsSync(up.screenshotPath)) {
-      await s.ctx.replyWithPhoto({ source: up.screenshotPath }, { caption: '📸 Trạng thái Flow khi lỗi' }).catch(() => {});
+shoe.action('sh_tt', async (ctx) => {
+  const f = shoeFinished.get(ctx.chat.id);
+  if (!f?.video || !fs.existsSync(f.video)) return ctx.answerCbQuery('Không còn video hoàn chỉnh để đăng. Gửi ảnh mới nhé.', { show_alert: true }).catch(() => {});
+  if (f.busy || f.ttBusy) return ctx.answerCbQuery('Bot đang xử lý video này, đợi chút nhé...').catch(() => {});
+  f.awaitingLink = true;
+  f.awaitingTime = false;
+  f.linkDone = false;
+  await ctx.answerCbQuery().catch(() => {});
+  await ctx.editMessageReplyMarkup(undefined).catch(() => {});
+  await ctx.reply('🔗 Gửi link sản phẩm TikTok Shop (hoặc dãy ID sản phẩm) để gắn giỏ hàng.\nGõ "bỏ" nếu muốn đăng không gắn sản phẩm.', Markup.inlineKeyboard([
+    [Markup.button.callback('✅ Thôi, Hoàn thành', 'sh_done')]
+  ])).catch(() => {});
+});
+
+async function shoePostTikTok(ctx, f, scheduleAt) {
+  f.ttBusy = true;
+  f.awaitingTime = false;
+  const product = f.product;
+  const what = product ? ` (gắn sản phẩm ${product.id}${product.title ? ` — ${product.title}` : ''})` : ' (không gắn sản phẩm)';
+  await ctx.reply(scheduleAt
+    ? `📤 Đang tải video lên TikTok và hẹn giờ đăng lúc ${formatTime(scheduleAt)}${what}...`
+    : `📤 Đang đăng video lên TikTok${what}...`).catch(() => {});
+  let ok = false;
+  try {
+    const r = await uploadToTikTok({ videoPath: f.video, caption: f.caption || '', product, scheduleAt, autoPost: true, onProgress: progressNotifier(ctx) });
+    await ctx.reply(`${r.success ? '✅' : '⚠️'} ${r.message}`).catch(() => {});
+    ok = r.success;
+    if (!ok && r.screenshotPath && fs.existsSync(r.screenshotPath)) {
+      await ctx.replyWithPhoto({ source: r.screenshotPath }, { caption: '📸 TikTok Studio' }).catch(() => {});
     }
-    return s.ctx.reply(`⚠️ ${up.message || 'Không tải được video từ Flow'}. Vào tab Videos của project để tải tay.`).catch(() => {});
+  } catch (e) {
+    console.error('Lỗi đăng TikTok Giày và Áo quần:', hideToken(String(e?.stack || e)));
+    await ctx.reply(`⚠️ Lỗi đăng TikTok: ${String(e.message).slice(0, 500)}`).catch(() => {});
+  } finally {
+    f.ttBusy = false;
   }
-  const ok = await shoeDeliver(s.ctx, flowFile, caption, { note, category: s.job.category, post: { imagePaths: s.job.imagePaths } });
-  await s.ctx.reply(ok ? '✅ Xong! Muốn đổi kiểu chữ slogan khác thì bấm 🎲.' : 'Bạn muốn làm gì tiếp?', shoeFinishedKeyboard()).catch(() => {});
-}));
+  if (ok) {
+    if (shoeFinished.get(ctx.chat.id) === f) shoeFinished.delete(ctx.chat.id);
+    return ctx.reply('🎉 Xong! Gửi ảnh mới để làm video tiếp.').catch(() => {});
+  }
+  if (shoeFinished.get(ctx.chat.id) === f) {
+    await ctx.reply('Bạn muốn thử đăng lại không?', Markup.inlineKeyboard([
+      [Markup.button.callback('🔄 Đăng lại (nhập link)', 'sh_tt')], [Markup.button.callback('✅ Hoàn thành', 'sh_done')]
+    ])).catch(() => {});
+  }
+}
+
+shoe.action(/^sh_tw:(\d+)$/, async (ctx) => {
+  const f = shoeFinished.get(ctx.chat.id);
+  if (!f?.video) return ctx.answerCbQuery('Video này không còn chờ đăng.', { show_alert: true }).catch(() => {});
+  if (f.ttBusy) return ctx.answerCbQuery('Đang đăng TikTok, đợi chút nhé...').catch(() => {});
+  if (!f.linkDone) return ctx.answerCbQuery('Gửi link sản phẩm (hoặc "bỏ") trước nhé.').catch(() => {});
+  const minutes = Number(ctx.match[1]);
+  await ctx.answerCbQuery(minutes ? `Hẹn sau ${minutes >= 60 ? `${minutes / 60} giờ` : `${minutes} phút`}` : 'Đăng ngay').catch(() => {});
+  await ctx.editMessageReplyMarkup(undefined).catch(() => {});
+  shoePostTikTok(ctx, f, minutes ? new Date(Date.now() + minutes * 60000) : null);
+});
+
+shoe.action('sh_twc', async (ctx) => {
+  const f = shoeFinished.get(ctx.chat.id);
+  if (!f?.video || f.ttBusy) return ctx.answerCbQuery().catch(() => {});
+  f.awaitingTime = true;
+  await ctx.answerCbQuery().catch(() => {});
+  await ctx.reply('✏️ Gõ giờ đăng, VD: 20:30 (hôm nay, qua rồi thì ngày mai) hoặc 25/12 20:30.\nTikTok cần cách lúc tải lên ít nhất 15 phút, tối đa 10 ngày.').catch(() => {});
+});
+
+shoe.on('text', async (ctx, next) => {
+  const f = shoeFinished.get(ctx.chat.id);
+  if (!f || (!f.awaitingLink && !f.awaitingTime)) return next();
+  if (f.ttBusy) return ctx.reply('⏳ Đang đăng TikTok, đợi chút nhé...');
+  const text = ctx.message.text.trim();
+
+  if (f.awaitingTime) {
+    const when = soloParseTime(text);
+    if (!when) return ctx.reply('⚠️ Không đọc được giờ. Gõ dạng 20:30 hoặc 25/12 20:30.');
+    if (when.getTime() > Date.now() + 10 * 24 * 3600000) return ctx.reply('⚠️ TikTok chỉ cho hẹn tối đa 10 ngày. Gõ giờ khác nhé.');
+    return shoePostTikTok(ctx, f, when);
+  }
+
+  let product = null;
+  if (!/^(bỏ|bo|không|khong|ko|skip)$/i.test(text)) {
+    if (!findTikTokUrl(text) && !/^\d{15,22}$/.test(text)) {
+      return ctx.reply('⚠️ Chưa thấy link TikTok trong tin này. Vào sản phẩm trên app TikTok → Chia sẻ → Sao chép liên kết rồi gửi lại (hoặc gõ "bỏ").');
+    }
+    product = await parseProductLink(text).catch(() => null);
+    if (!product) return ctx.reply('⚠️ Không tìm thấy ID sản phẩm trong link này. Gửi lại link khác hoặc gõ "bỏ".');
+  }
+  f.product = product;
+  f.awaitingLink = false;
+  f.linkDone = true;
+  await ctx.reply(
+    `${product ? `✅ Sản phẩm: ${product.id}${product.title ? `\n📦 ${product.title}` : ''}` : '✅ Đăng không gắn sản phẩm.'}\n\n⏰ Đăng lúc nào?`,
+    shoeTimeKeyboard()
+  ).catch(() => {});
+});
 
 shoe.action('sh_retitle', async (ctx) => {
   const f = shoeFinished.get(ctx.chat.id);
@@ -4506,7 +4799,8 @@ shoe.action('sh_retitle', async (ctx) => {
   await ctx.answerCbQuery('Đang làm lại chữ slogan...').catch(() => {});
   await ctx.editMessageReplyMarkup(undefined).catch(() => {});
   try {
-    await shoeDeliver(ctx, f.flowFile, f.caption, { category: f.category, post: f.post });
+    // Bản đang có chữ theo cảnh → làm bản thẻ slogan (câu ngẫu nhiên); bản thẻ slogan → đổi câu khác
+    await shoeDeliver(ctx, f.flowFile, f.caption, { category: f.category, post: f.post, quick: f.quick });
   } finally {
     f.busy = false;
   }
@@ -4514,12 +4808,10 @@ shoe.action('sh_retitle', async (ctx) => {
 });
 
 shoe.action('sh_done', async (ctx) => {
-  const s = shoeSessions.get(ctx.chat.id);
-  if (s?.busy) return ctx.answerCbQuery('Bot đang xử lý, đợi chút nhé...').catch(() => {});
+  if (shoeFinished.get(ctx.chat.id)?.ttBusy) return ctx.answerCbQuery('Đang đăng TikTok, đợi chút nhé...').catch(() => {});
   shoeFinished.delete(ctx.chat.id);
   await ctx.answerCbQuery('Đã hoàn thành.').catch(() => {});
   await ctx.editMessageReplyMarkup(undefined).catch(() => {});
-  await endShoeSession(ctx.chat.id);
   await ctx.reply('✅ Hoàn thành. Gửi ảnh mới để làm video tiếp.').catch(() => {});
 });
 

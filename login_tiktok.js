@@ -10,7 +10,7 @@ async function loginTikTok() {
   console.log('📁 Dữ liệu phiên lưu tại:', TIKTOK_USER_DATA_DIR);
   console.log('--------------------------------------------------');
 
-  const { context, page } = await launchTikTok({ headless: CHECK_ONLY });
+  const { context, page } = await launchTikTok({ headless: CHECK_ONLY, onScreen: !CHECK_ONLY }); // đăng nhập tay -> hiện trên màn hình thật
   await page.goto(TIKTOK_STUDIO_URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await page.waitForTimeout(5000);
 

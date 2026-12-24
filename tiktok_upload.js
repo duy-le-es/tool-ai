@@ -18,9 +18,14 @@ const TXT = {
   editCover: /^(Edit cover|Chỉnh sửa ảnh bìa|Sửa ảnh bìa|Chọn ảnh bìa|Select cover)$/i,
   uploadCoverTab: /^(Upload cover|Tải lên ảnh bìa|Tải ảnh bìa lên|Tải lên)$/i,
   confirm: /^(Confirm|Xác nhận|Done|Xong|Save|Lưu)$/i,
-  post: /^(Post|Đăng|Schedule|Lên lịch)$/i,
-  postNow: /^(Post now|Đăng ngay|Continue|Tiếp tục)$/i,
+  post: /^(Post|Đăng|Schedule|Lên lịch|Hẹn giờ|Đặt lịch)$/i,
+  postNow: /^(Post now|Đăng ngay)$/i,
+  // Nút xác nhận trong hộp thoại hiện ra sau khi bấm Đăng/Lên lịch (vd "Tiếp tục đăng?", "Lên lịch bài đăng?")
+  confirmSubmit: /^(Post now|Đăng ngay|Continue|Tiếp tục|Schedule|Lên lịch|Hẹn giờ|Xác nhận|Confirm|Đồng ý)$/i,
   dismiss: /^(Got it|Đã hiểu|Not now|Để sau|Bỏ qua|Skip|OK)$/i,
+  // Hộp thoại "Hủy bỏ bài đăng này?" (bấm nhầm nút Hủy bỏ) -> phải bấm "Tiếp tục chỉnh sửa" để giữ bài
+  discardDialog: /(Hủy bỏ bài đăng này|Discard (this )?post)/i,
+  keepEditing: /^(Tiếp tục chỉnh sửa|Continue editing|Keep editing)$/i,
   addLinkSection: /^(Thêm liên kết|Add link)$/i,
   addLinkBtn: /^(\+\s*)?(Thêm|Add)$/i,
   productType: /^(Sản phẩm|Products?)$/i,
@@ -52,10 +57,71 @@ async function dismissPopups(page) {
   }
 }
 
-function postButton(page) {
-  return page.locator('button[data-e2e="post_video_button"]')
-    .or(page.getByRole('button', { name: TXT.post }))
-    .first();
+// Nút Đăng ở cuối form. Khi chuyển sang "Lên lịch", TikTok đổi nút này (chữ "Đăng" -> "Lên lịch",
+// có bản render lại nút mới / đổi data-e2e) và mục "Lên lịch" ở phần Thời điểm đăng cũng trùng chữ.
+// Locator cũ `.or(...).first()` lấy phần tử ĐẦU TIÊN theo DOM, kể cả phần tử ẩn hoặc nằm trong
+// khung hẹn giờ -> bấm nhầm / chờ nút ẩn tới timeout. Vì vậy mỗi lần cần bấm đều dò lại:
+// chỉ nút đang hiện, không nằm trong khung hẹn giờ / hộp thoại, ưu tiên nút có data-e2e post/schedule,
+// lấy nút CUỐI CÙNG trong DOM (thanh nút ở cuối form).
+// data-e2e phải KHỚP TRỌN (post_button / post_video_button / schedule_button): nút Hủy bỏ có
+// data-e2e="discard_post_button" chứa "post_button", trước đây khớp một phần nên bị bấm nhầm.
+async function locateSubmitButton(page) {
+  const found = await page.evaluate((src) => {
+    const re = new RegExp(src, 'i');
+    document.querySelectorAll('[data-bot-submit]').forEach((el) => el.removeAttribute('data-bot-submit'));
+    const visible = (el) => {
+      const r = el.getBoundingClientRect();
+      const cs = getComputedStyle(el);
+      return r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden';
+    };
+    const label = (el) => (el.innerText || el.textContent || '').trim().replace(/\s+/g, ' ');
+    const list = [...document.querySelectorAll('button, [role="button"]')].filter((el) => {
+      if (!visible(el)) return false;
+      if (el.closest('[data-e2e="schedule_container"], [role="dialog"], [aria-modal="true"]')) return false;
+      const e2e = el.getAttribute('data-e2e') || '';
+      if (/discard|cancel|draft/i.test(e2e)) return false;
+      return /^(post|schedule)_(video_)?button$/i.test(e2e) || re.test(label(el));
+    });
+    const byE2e = list.filter((el) => /^(post|schedule)_(video_)?button$/i.test(el.getAttribute('data-e2e') || ''));
+    const el = (byE2e.length ? byE2e : list).pop();
+    if (!el) return null;
+    el.setAttribute('data-bot-submit', '1');
+    return { text: label(el), e2e: el.getAttribute('data-e2e') || '' };
+  }, TXT.post.source).catch(() => null);
+  return found ? { ...found, btn: page.locator('[data-bot-submit="1"]').first() } : null;
+}
+
+// Liệt kê các nút đang hiện ở cuối form để chẩn đoán khi không bấm được nút Đăng/Lên lịch
+async function describeSubmitArea(page) {
+  return page.evaluate(() => [...document.querySelectorAll('button, [role="button"]')]
+    .filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; })
+    .slice(-8)
+    .map((el) => `"${(el.innerText || '').trim().slice(0, 20)}" e2e=${el.getAttribute('data-e2e') || '-'} disabled=${el.disabled || el.getAttribute('aria-disabled') === 'true'}`)
+    .join(' | ')).catch(() => '');
+}
+
+// Đợi nút Đăng/Lên lịch bật rồi bấm. Bị phần tử khác che (lịch / ô chọn giờ chưa đóng) thì bấm bằng DOM.
+async function clickSubmit(page, screenshotsDir, timeoutMs = 60000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await dismissPopups(page);
+    const s = await locateSubmitButton(page);
+    if (s && await isEnabled(s.btn)) {
+      await s.btn.scrollIntoViewIfNeeded().catch(() => {});
+      try {
+        await s.btn.click({ timeout: 5000 });
+      } catch (e) {
+        console.error(`   (bấm "${s.text}" bị chặn: ${e.message.split('\n')[0]}) -> bấm bằng DOM`);
+        const ok = await s.btn.evaluate((el) => { el.click(); return true; }).catch(() => false);
+        if (!ok) { await page.waitForTimeout(1000); continue; }
+      }
+      console.error(`🖱️ Đã bấm nút "${s.text}"${s.e2e ? ` (data-e2e=${s.e2e})` : ''}`);
+      return s;
+    }
+    await page.waitForTimeout(1000);
+  }
+  await shot(page, screenshotsDir, 'submit_not_clickable');
+  throw new Error(`Không bấm được nút Đăng/Lên lịch sau ${timeoutMs / 1000}s. Các nút đang hiện: ${await describeSubmitArea(page)}`);
 }
 
 async function isEnabled(btn) {
@@ -973,7 +1039,8 @@ async function uploadToTikTok({ videoPath, thumbnailPath, caption = '', product 
   // Duyệt tay phải hiện cửa sổ để người dùng có thể bấm Đăng, dù cấu hình mặc định chạy ẩn.
   const headless = autoPost ? HEADLESS : false;
   console.error(`🚀 Mở Chrome TikTok (${headless ? 'chạy ẩn' : 'hiện cửa sổ'}, ${autoPost ? 'tự đăng' : 'chờ duyệt tay'})...`);
-  const { context, page } = await launchTikTok({ headless });
+  // Chờ duyệt tay -> cửa sổ phải hiện trên màn hình thật để bạn bấm đăng
+  const { context, page } = await launchTikTok({ headless, onScreen: !autoPost });
   let closedByUser = false;
   context.on('close', () => { closedByUser = true; });
 
@@ -998,13 +1065,16 @@ async function uploadToTikTok({ videoPath, thumbnailPath, caption = '', product 
 
     // 2. Đợi TikTok tải lên + xử lý xong (nút Đăng bật lên)
     const deadline = Date.now() + PROCESS_TIMEOUT_MS;
-    const postBtn = postButton(page);
+    const submitReady = async () => {
+      const s = await locateSubmitButton(page);
+      return !!s && await isEnabled(s.btn);
+    };
     while (Date.now() < deadline) {
       await dismissPopups(page);
-      if (await isEnabled(postBtn)) break;
+      if (await submitReady()) break;
       await page.waitForTimeout(3000);
     }
-    if (!(await isEnabled(postBtn))) throw new Error('TikTok xử lý video quá lâu, nút Đăng chưa bật');
+    if (!(await submitReady())) throw new Error('TikTok xử lý video quá lâu, nút Đăng chưa bật');
     console.error('✅ TikTok đã nhận video');
 
     // 3. Caption
@@ -1066,7 +1136,9 @@ async function uploadToTikTok({ videoPath, thumbnailPath, caption = '', product 
 
     // 5a. Chạy ẩn mà không đủ điều kiện tự đăng -> không có cửa sổ để duyệt tay, đóng luôn và báo qua log.
     // (Chế độ duyệt tay luôn mở cửa sổ ở trên, nên chỉ còn trường hợp lỗi bắt buộc.)
-    if (headless && (!autoPost || blockReason)) {
+    // Tự đăng mà chạy trên màn hình ảo (VIRTUAL_DISPLAY) thì cũng không có cửa sổ để bạn duyệt -> xử lý như chạy ẩn
+    const canReview = !headless && (!autoPost || !process.env.VIRTUAL_DISPLAY);
+    if (!canReview && (!autoPost || blockReason)) {
       const reason = blockReason || 'đang ở chế độ duyệt tay nên bot không bấm Đăng';
       // Không gửi onProgress: lý do đã nằm trong message trả về (tránh gửi trùng 2 tin)
       console.error(`⛔ ${reason}. Xem ảnh: ${filledShot}`);
@@ -1098,13 +1170,49 @@ async function uploadToTikTok({ videoPath, thumbnailPath, caption = '', product 
 
     // 5c. Tự đăng (hoặc tự bấm "Lên lịch" nếu có hẹn giờ)
     console.error(scheduledFor ? `🚀 Bấm Lên lịch (đăng lúc ${fmtVN(scheduledFor)})...` : '🚀 Bấm Đăng...');
-    await postBtn.click();
+    const submitted = await clickSubmit(page, screenshotsDir);
+    if (scheduledFor && !/(lên lịch|schedule|hẹn giờ|đặt lịch)/i.test(submitted.text)) {
+      // Đã đặt giờ mà nút vẫn là "Đăng" -> TikTok có thể chưa nhận chế độ hẹn giờ; ghi lại để kiểm tra
+      console.error(`⚠️ Đã đặt lịch nhưng nút bấm có chữ "${submitted.text}" (không phải "Lên lịch")`);
+      warnings.push(`Nút bấm là "${submitted.text}" thay vì "Lên lịch", kiểm tra lại giờ đăng trên TikTok Studio`);
+    }
     let posted = false;
     const postDeadline = Date.now() + 4 * 60000;
+    const resubmitAt = Date.now() + 20000;
+    let resubmitted = false;
     let lastLogTime = 0;
     while (Date.now() < postDeadline) {
-      const postNow = page.getByRole('button', { name: TXT.postNow }).first();
+      // Lỡ mở hộp "Hủy bỏ bài đăng này?" -> giữ bài (Tiếp tục chỉnh sửa) rồi bấm Đăng/Lên lịch lại
+      const discardBox = page.locator('[role="dialog"], [aria-modal="true"]').filter({ visible: true }).filter({ hasText: TXT.discardDialog }).first();
+      if (await discardBox.isVisible().catch(() => false)) {
+        console.error('⚠️ Đang mở hộp "Hủy bỏ bài đăng này?" -> bấm "Tiếp tục chỉnh sửa" rồi bấm Đăng lại');
+        await discardBox.getByRole('button', { name: TXT.keepEditing }).first().click().catch(() => {});
+        await page.waitForTimeout(1000);
+        await clickSubmit(page, screenshotsDir, 20000).catch((e) => console.error(`   ${e.message.split('\n')[0]}`));
+        await page.waitForTimeout(2000);
+        continue;
+      }
+      // Hộp thoại xác nhận sau khi bấm (với lịch hẹn, nút trong hộp thoại thường là "Lên lịch")
+      const dialogBtn = page.locator('[role="dialog"], [aria-modal="true"]').filter({ visible: true })
+        .getByRole('button', { name: TXT.confirmSubmit }).last();
+      if (await dialogBtn.isVisible().catch(() => false)) {
+        const t = (await dialogBtn.innerText().catch(() => '')).trim();
+        console.error(`🖱️ Bấm xác nhận trong hộp thoại: "${t}"`);
+        await dialogBtn.click().catch(() => dialogBtn.evaluate((el) => el.click()).catch(() => {}));
+      }
+      const postNow = page.getByRole('button', { name: TXT.postNow }).filter({ visible: true }).first();
       if (await postNow.isVisible().catch(() => false)) await postNow.click().catch(() => {});
+
+      // Sau 20s vẫn còn nguyên form, nút còn bật, không có hộp thoại -> lần bấm trước không ăn, bấm lại 1 lần
+      if (!resubmitted && Date.now() > resubmitAt) {
+        const again = await locateSubmitButton(page);
+        const dialogOpen = await page.locator('[role="dialog"], [aria-modal="true"]').filter({ visible: true }).count().catch(() => 0);
+        if (again && !dialogOpen && await isEnabled(again.btn)) {
+          resubmitted = true;
+          console.error(`⚠️ TikTok chưa phản hồi sau 20 giây, bấm lại nút "${again.text}"...`);
+          await again.btn.click({ timeout: 5000 }).catch(() => again.btn.evaluate((el) => el.click()).catch(() => {}));
+        }
+      }
 
       const isContentUrl = /\/tiktokstudio\/content/.test(page.url());
       const hasPostedText = await page.getByText(TXT.posted).first().isVisible().catch(() => false);
@@ -1162,7 +1270,7 @@ function loadResultDir(dir) {
   };
 }
 
-module.exports = { uploadToTikTok, loadResultDir, addProductLink, setSchedule, normalizeSchedule, parseShownDate };
+module.exports = { uploadToTikTok, loadResultDir, addProductLink, setSchedule, normalizeSchedule, parseShownDate, locateSubmitButton, clickSubmit };
 
 // Giờ hẹn dạng "HH:mm" (hôm nay, qua rồi thì ngày mai) hoặc "YYYY-MM-DD HH:mm"
 function parseScheduleArg(text) {
