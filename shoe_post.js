@@ -252,9 +252,9 @@ function captionPlan(overlays, { steps = [], pos } = {}, duration) {
   });
 }
 
-async function addTitle(input, out, { until, style, slogan, category = 'shoe', dy = 0, captions = null } = {}) {
+async function addTitle(input, out, { until, style, slogan, slogans, category = 'shoe', dy = 0, captions = null } = {}) {
   const badge = category !== 'fashion';
-  const args = [path.join(__dirname, 'make_tet_title.py'), '--slogans', SLOGAN_FILES[category] || SLOGAN_FILES.shoe,
+  const args = [path.join(__dirname, 'make_tet_title.py'), '--slogans', slogans || SLOGAN_FILES[category] || SLOGAN_FILES.shoe,
     ...(dy ? ['--dy', String(dy)] : []),
     badge ? 'badge' : 'video', input, out, '--until', until.toFixed(2)];
   if (style && !badge) args.push('--style', style);
@@ -279,8 +279,9 @@ async function addTitle(input, out, { until, style, slogan, category = 'shoe', d
 // colorRef: ảnh tham chiếu màu bên Giày (ảnh mẫu của loại giày); SHOE_COLOR_REF trong .env được ưu tiên hơn
 // overlays: [{head, sub}] chữ giới thiệu từ applet; captionSteps: { steps:[{from,to,caption?}], pos } của preset.
 // Có overlays thì thay thẻ slogan bằng chữ theo cảnh (logo vẫn giữ).
+// slogans: file câu slogan riêng của preset (vd túi xách); không có thì theo category.
 // clean=true: video "nhanh 0 credit" dựng từ chính ảnh 9:16 → không cân màu, không che dấu ✦.
-async function postProcessShoe(flowVideo, { out, style, slogan, category = 'shoe', colorRef = null, overlays = null, captionSteps = {}, clean = false } = {}) {
+async function postProcessShoe(flowVideo, { out, style, slogan, slogans, category = 'shoe', colorRef = null, overlays = null, captionSteps = {}, clean = false } = {}) {
   const base = path.join(path.dirname(flowVideo), path.basename(flowVideo, path.extname(flowVideo)));
   out = out || `${base}_hoanchinh.mp4`;
   const joined = `${base}_noi_intro.mp4`;
@@ -295,7 +296,7 @@ async function postProcessShoe(flowVideo, { out, style, slogan, category = 'shoe
     try {
       const until = category === 'fashion' ? intro.duration : Math.min(SHOE_SLOGAN_SEC, main.duration);
       const captions = category !== 'fashion' && overlays?.length ? captionPlan(overlays, captionSteps, main.duration) : null;
-      title = await addTitle(joined, out, { until, style, slogan, category, captions });
+      title = await addTitle(joined, out, { until, style, slogan, slogans, category, captions });
     } catch (e) {
       titleError = e.message;
       console.warn('⚠️ Gắn chữ Tết lỗi, dùng bản nối intro không chữ:', e.message);

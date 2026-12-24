@@ -4661,7 +4661,7 @@ async function shoeDeliver(ctx, flowFile, caption, { note = '', category = SHOE_
     // Mọi loại giày dùng chung hậu kỳ Giày; cân màu theo ảnh mẫu của loại đó; chữ theo cảnh canh theo các bước của preset
     const p = SHOE_PRESETS[category] || {};
     const captionSteps = { steps: quick?.steps || p.generic?.steps || p.steps || [], pos: p.captionPos };
-    r = await postProcessShoe(flowFile, { category: 'shoe', colorRef: shoeModelImage(category), overlays, captionSteps, clean: !!quick });
+    r = await postProcessShoe(flowFile, { category: 'shoe', slogans: p.slogans, colorRef: shoeModelImage(category), overlays, captionSteps, clean: !!quick });
   } catch (e) {
     console.error('⚠️ Hậu kỳ Giày và Áo quần lỗi:', e.message);
     await ctx.reply(`⚠️ Hậu kỳ lỗi, gửi bản gốc từ Flow: ${String(e.message).slice(0, 500)}`).catch(() => {});

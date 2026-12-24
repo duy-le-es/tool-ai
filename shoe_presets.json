@@ -13,7 +13,8 @@
     "Bot (group Giày, applet Ghép Sản Phẩm): button = nút chọn loại; modelImage = ảnh mẫu ô 01; swapNote = ghi chú ghép sản phẩm điền vào applet; generic = phần prompt thay thế khi tạo video (tả giày chung chung vì giày đã được thay bằng sản phẩm của khách). prompt/steps/subject/keep gốc là bản đã chạy thử với giày mẫu, giữ để đối chiếu.",
     "intro: dòng mở đầu riêng (vd \"8s ... two shots joined by one quick dip to black ...\"), không có thì là \"one continuous take\". steps[].label: tên cảnh in trước mốc giờ (vd \"Shot 1\").",
     "giay_the_thao_xach: chế độ Khung hình đầu chỉ giữ đúng giày ở cảnh 1, cảnh 2 Flow vẽ lại giày theo chữ -> rule chặn kiểu giày sai. Bản 5 cảnh (giaythethao4) bị đổi mẫu giày từ cảnh 2, 2 cảnh là giới hạn an toàn. Ảnh mẫu chỉ 576x1024 (khung video Pinterest, đã xóa chữ + logo SOVELLA).",
-    "quickOnly + quickShots (giay_0_credit): applet ghép giày vào ảnh mẫu như các loại khác, nhưng video do bot tự dựng (quick_video.py lia/zoom 4 cảnh, 0 credit) thay vì Flow; z = độ phóng [đầu, cuối], c = tâm khung [[x,y] đầu, [x,y] cuối] theo tỉ lệ 0..1 của ảnh mẫu."
+    "quickOnly + quickShots (giay_0_credit): applet ghép giày vào ảnh mẫu như các loại khác, nhưng video do bot tự dựng (quick_video.py lia/zoom 4 cảnh, 0 credit) thay vì Flow; z = độ phóng [đầu, cuối], c = tâm khung [[x,y] đầu, [x,y] cuối] theo tỉ lệ 0..1 của ảnh mẫu.",
+    "exactPrompt: true = gửi nguyên văn \"prompt\" lên Flow, không ghép từ camera/steps/generic. slogans: file câu slogan riêng cho thẻ slogan (không có thì dùng câu về giày slogans_tet.json)."
   ],
   "giay_cao_got": {
     "label": "Giày cao gót – cận chân",
@@ -415,5 +416,29 @@
         ]
       }
     ]
+  },
+  "tui_xach_tay_nhac_xoay": {
+    "label": "Túi xách tay – tay nhấc túi, xoay khoe mặt trước và cạnh bên rồi đặt xuống bàn đá",
+    "button": "👜 Túi xách tay",
+    "modelImage": "image/tui_xach_tay_nhac_xoay.png",
+    "swapNote": "Thay chiếc túi trên bàn bằng đúng chiếc túi trong ảnh sản phẩm, bàn tay chạm vào quai túi, giữ nguyên bàn tay, bàn đá, bình hoa và ánh sáng.",
+    "slogans": "slogans_tui.json",
+    "source": "https://www.pinterest.com/pin/906138387551354228/",
+    "seconds": 8,
+    "aspect": "9:16",
+    "exactPrompt": true,
+    "prompt": "Vertical 9:16, 8 seconds, one continuous shot, no cuts. Start exactly from the reference image: a handbag on a light marble table, a woman's hand touching the top handle, a cream vase of white flowers softly blurred behind, warm sunlight casting soft window shadows.\n\n0-1s: The fingers close around the top handle. The bag stays on the table.\n1-2s: The hand smoothly lifts the bag slightly above the table. Its shadow separates on the marble, and the charm and strap sway gently.\n2-3.5s: The hand slowly turns the bag a little left and right, showing the front and the metal clasp catching the light.\n3.5-5s: The hand rotates the bag to show its side profile, depth and strap, while the camera slowly pushes in.\n5-6s: The bag rotates back to face the camera in a close front view.\n6-7s: The camera eases back as the hand gently sets the bag down on the table.\n7-8s: The hand lets go and leaves the frame to the left. The bag stands perfectly still.\n\nKeep the bag identical to the reference image throughout: same shape, color, material, stitching, handles, clasp, charm, strap and logo. The bag is rigid and keeps its size, with natural weight. Only one hand with five natural fingers, always entering from the left. No face, no extra people, no text, no captions, no watermark. The vase and table stay fixed. Soft cream and beige tones, shallow depth of field, photorealistic, slow and elegant movement.\n\nAudio: soft calm instrumental music, subtle leather and metal sounds, no voice."
+  },
+  "tui_deo_vai_nhac_xoay": {
+    "label": "Túi đeo vai – tay cầm dây nhấc túi, xoay khoe cạnh bên rồi hạ xuống bàn gỗ quán cà phê",
+    "button": "👜 Túi đeo vai",
+    "modelImage": "image/tui_deo_vai_nhac_xoay.png",
+    "swapNote": "Thay chiếc túi trên bàn bằng đúng chiếc túi trong ảnh sản phẩm, bàn tay cầm dây túi, bỏ móc nơ và chữ của túi cũ, giữ nguyên bàn tay, bàn gỗ, nền quán và ánh sáng.",
+    "slogans": "slogans_tui.json",
+    "source": "https://www.pinterest.com/pin/906138387551354266/",
+    "seconds": 8,
+    "aspect": "9:16",
+    "exactPrompt": true,
+    "prompt": "Vertical 9:16, 8 seconds, one continuous shot, no cuts. Start exactly from the reference image: a shoulder bag on a wooden cafe table in the evening, a woman's hand with red nails holding the top of its strap, black railing, green plants and warm blurred lights behind.\n\n0-1.5s: The hand holds the strap upright. The bag rests on the table.\n1.5-3s: The hand lifts the bag off the table and brings it closer to the camera, showing the front.\n3-4.5s: The hand turns the bag to show its side profile and depth. Any loose parts sway naturally.\n4.5-6s: The bag turns back to the front and swings gently, close to the camera.\n6-7s: The hand lowers the bag back onto the table.\n7-8s: The bag rests on the table, front facing the camera, the hand still holding the strap.\n\nNever show the back of the bag. Keep the bag identical to the reference image throughout: same shape, color, material, stitching, strap, hardware and logo. Do not add any charm, bow or decoration that is not in the reference image. Only one hand with five natural fingers, entering from the upper left. No face, no extra people, no text, no watermark. Casual handheld phone video with slight natural shake, realistic evening light, sharp focus on the bag, photorealistic.\n\nAudio: soft trendy background music, no voice."
   }
 }

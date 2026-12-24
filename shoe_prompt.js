@@ -56,6 +56,8 @@ const DEFAULT_ORDER = ['camera', 'subject', 'style', 'rule', 'steps', 'keep', 'l
 function buildShoePresetPrompt(key, { generic = true } = {}) {
   const base = SHOE_PRESETS[key];
   if (!base || key.startsWith('_')) throw new Error(`Không có preset giày "${key}" trong shoe_presets.json`);
+  // exactPrompt: gửi nguyên văn prompt đã chạy thử, không ghép lại từ các phần
+  if (base.exactPrompt) return { prompt: base.prompt, seconds: base.seconds, preset: key };
   const p = generic ? { ...base, ...base.generic } : base;
   const prompt = [
     // intro: dòng mở đầu riêng (vd video 2 cảnh); không có thì là 1 cảnh quay liền
